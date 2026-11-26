@@ -50,6 +50,8 @@ upload either the bundle or the separate files, not both (a plugin name can only
 | `tools/unitfile.py` | a `.unt` file's resources: list, add, extract or strip its faceplates |
 | `tools/upload_units.py` | rebuilds every unit and uploads them over the USB serial port (`--bbb`, `--reboot`, unit names; `-h`) |
 | `tools/unittest.c` | `make test`: the plugins compiled for the Mac and exercised through the ABI (`-w` renders WAVs, `-n` renders without testing first) |
+| `template/` | the starting point for a new unit: a small polyphonic synth with a faceplate; `tools/newunit.py <dir> <Name>` copies it ([template/README.md](template/README.md)) |
+| `faceplates/` | the faceplate kit (`kit.css`, `kit.js`: knobs, switches, selectors, meters, displays) for `FACEPLATE_SOURCES`; `tools/faceplate.py` inlines it |
 | `daw/` | the plugins as CLAP, VST3 and AudioUnit plugins for a DAW on the Mac ([daw/README.md](daw/README.md)) |
 | `wasm/` | the plugins in WebAssembly, for Node, pages and AudioWorklets: `make wasm`, `make wasm-test` ([wasm/README.md](wasm/README.md)) |
 | `tools/render.mjs`, `tools/wavcompare.py` | renders a `.wasm`'s plugins as `unittest -w` does; compares two folders of renders |

@@ -16,6 +16,8 @@
 # PLUGINS_aarch64, with their sources in SRCS_arm32 or SRCS_aarch64; they come after PLUGINS
 # in the bundle. LIBM := 1 links newlib's libm (sinf, powf, ...; see common/unitrt.c).
 # FACEPLATES := Plugin=file.html ... puts plugins' faceplates into the file (doc/faceplates.md).
+# FACEPLATE_SOURCES := Plugin ... is the short way for pages in faceplates/<Plugin>.html that use
+# the kit (faceplates/ here): each is inlined (tools/faceplate.py) and added to FACEPLATES.
 #
 # Output, one per board (upload the one for yours with the web UI, or copy it to /units/
 # on the SD card):
@@ -29,6 +31,12 @@
 # `make dev` serves a page that plays the unit in the browser and rebuilds it on every save.
 
 UNITS_DIR := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
+BUILD ?= build
+
+# Faceplates written against the kit: faceplates/<Plugin>.html, inlined into build/faceplates/
+FACEPLATES += $(foreach p,$(FACEPLATE_SOURCES),$(p)=$(BUILD)/faceplates/$(p).html)
+$(BUILD)/faceplates/%.html: faceplates/%.html $(UNITS_DIR)/faceplates/kit.css $(UNITS_DIR)/faceplates/kit.js $(UNITS_DIR)/tools/faceplate.py
+	python3 $(UNITS_DIR)/tools/faceplate.py --kit $(UNITS_DIR)/faceplates $< $@
 
 # BeagleBone Black: the same toolchain and libgcc variant as the firmware (ARM, not Thumb;
 # see LD_OPTS in metalhead-firmware's ccs/wormhole/Makefile)
@@ -72,7 +80,6 @@ LDFLAGS := -nostdlib -nostartfiles -pie \
 		-Wl,--no-dynamic-linker -Wl,-T,$(UNITS_DIR)/unit.ld -Wl,--gc-sections \
 		-Wl,-z,max-page-size=16 -Wl,--build-id=none -Wl,--no-warn-rwx-segments
 
-BUILD ?= build
 MACHINES := arm32 aarch64
 
 ifeq ($(strip $(BUNDLE)),)

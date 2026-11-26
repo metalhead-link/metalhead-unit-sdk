@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Synth</title>
+<link rel="stylesheet" href="kit.css">
+<style>
+  #shape { height: 110px; }
+</style>
+</head>
+<body>
+<div class="mh-panel">
+  <div class="mh-display" id="shape" title="The envelope a note gets: attack, decay to the sustain level, release"></div>
+  <div class="mh-sections">
+    <section class="mh-section"><h3>Oscillator</h3>
+      <mh-select param="wave" labels="Saw,Square,Triangle,Sine"></mh-select>
+    </section>
+    <section class="mh-section"><h3>Filter</h3>
+      <div class="mh-controls">
+        <mh-knob param="cutoff" label="Cutoff" taper="log"></mh-knob>
+        <mh-knob param="resonance" label="Resonance" accent="coral"></mh-knob>
+        <mh-knob param="envamount" label="Env" accent="sunny"></mh-knob>
+      </div>
+    </section>
+    <section class="mh-section"><h3>Envelope</h3>
+      <div class="mh-controls">
+        <mh-knob param="attack" label="Attack" taper="log" accent="blue"></mh-knob>
+        <mh-knob param="decay" label="Decay" taper="log" accent="blue"></mh-knob>
+        <mh-knob param="sustain" label="Sustain" accent="blue"></mh-knob>
+        <mh-knob param="release" label="Release" taper="log" accent="blue"></mh-knob>
+      </div>
+    </section>
+    <section class="mh-section"><h3>Output</h3>
+      <div class="mh-controls">
+        <mh-knob param="volume" label="Volume"></mh-knob>
+      </div>
+      <div class="mh-meters" style="margin-top:8px;height:60px"><mh-meter source="out" channel="1"></mh-meter><mh-meter source="out" channel="2"></mh-meter></div>
+    </section>
+  </div>
+</div>
+<script src="kit.js"></script>
+<script>
+'use strict';
+// The envelope as synth.c makes it: a straight attack, then decay and release that fall a
+// little faster than exponential towards their target. Held for half a second here.
+const v = MH.value;
+MH.display('#shape', (ctx, w, h) => {
+  const a = v('attack') / 1000, d = v('decay') / 1000, r = v('release') / 1000, s = v('sustain') / 100;
+  const hold = 0.5, span = a + Math.max(d, 0.05) + hold + r;
+  const x = (t) => 8 + (t / span) * (w - 16), y = (l) => h - 10 - l * (h - 24);
+  ctx.strokeStyle = 'rgba(255,255,255,.08)';
+  for (const t of [a, a + hold, a + hold + r]) { ctx.beginPath(); ctx.moveTo(x(t), 0); ctx.lineTo(x(t), h); ctx.stroke(); }
+  ctx.beginPath();
+  ctx.moveTo(x(0), y(0));
+  ctx.lineTo(x(a), y(1));
+  for (let t = 0; t <= hold; t += hold / 60) ctx.lineTo(x(a + t), y(s + (1 - s) * Math.exp(-t * 4 / Math.max(d, 0.001))));
+  const level = s + (1 - s) * Math.exp(-hold * 4 / Math.max(d, 0.001));
+  for (let t = 0; t <= r; t += r / 60) ctx.lineTo(x(a + hold + t), y(level * Math.exp(-t * 4 / r)));
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = MH.cssColor('--blue');
+  ctx.stroke();
+});
+MH.onChange(() => MH.redraw());
+</script>
+</body>
+</html>
