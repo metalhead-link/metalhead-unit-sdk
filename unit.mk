@@ -26,6 +26,7 @@
 # `make wasm` builds the same plugins (all of them, as the host test does) for WebAssembly:
 # $(BUILD)/wasm/$(NAME).wasm, with the faceplates inside, for Node, pages and AudioWorklets
 # (wasm/README.md). `make wasm-test` renders every plugin there and natively and compares.
+# `make dev` serves a page that plays the unit in the browser and rebuilds it on every save.
 
 UNITS_DIR := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
 
@@ -209,6 +210,13 @@ wasm-test: $(BUILD)/host/unittest $(BUILD)/wasm/$(NAME).wasm
 	node $(UNITS_DIR)/tools/render.mjs $(BUILD)/wasm/$(NAME).wasm -l 2 -w $(BUILD)/wasm-test/wasm > $(BUILD)/wasm-test/wasm.log
 	python3 $(UNITS_DIR)/tools/wavcompare.py --tolerance $(WASM_TOLERANCE) $(BUILD)/wasm-test/native $(BUILD)/wasm-test/wasm
 
+# The dev page (tools/devserver.mjs): http://127.0.0.1:8090/, the unit rebuilt and reloaded on
+# every save. DEV_ARGS="--port 8091 --sd <folder> --configui <dir>" and so on.
+DEV_ARGS ?=
+dev: $(BUILD)/wasm/$(NAME).wasm
+	node $(UNITS_DIR)/tools/devserver.mjs --wasm $(BUILD)/wasm/$(NAME).wasm --watch . \
+		--make "$(MAKE) --no-print-directory wasm $(if $(filter command line,$(origin SDK)),SDK=$(SDK)) $(if $(filter command line,$(origin BUILD)),BUILD=$(BUILD))" $(DEV_ARGS)
+
 # The largest stack frames, per machine. A unit gets 32 KB of stack on the device; recursion and
 # calls nest frames, so leave room. Overflowing it stops the plugin (README.md).
 stack: all
@@ -219,4 +227,4 @@ stack: all
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all clean test describe stack wasm wasm-test FORCE $(MACHINES) $(foreach m,$(MACHINES),disasm-$(m))
+.PHONY: all clean test describe stack wasm wasm-test dev FORCE $(MACHINES) $(foreach m,$(MACHINES),disasm-$(m))

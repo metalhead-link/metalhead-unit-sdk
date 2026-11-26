@@ -1,0 +1,50 @@
+/* The unit dev page: the metalhead rack's dark panel, plain and compact */
+:root {
+  --bg: #121315; --panel: #1c1d20; --panel-hi: #26272b; --edge: #0b0b0c; --ink: #dedcd4; --muted: #8a8880;
+  --mint: #3ccf9a; --sunny: #ffb938; --coral: #ff7a5c; --blue: #4fa3ff;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 13px/1.4 -apple-system, "Segoe UI", system-ui, sans-serif; }
+.bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+  padding: 10px max(16px, env(safe-area-inset-left, 0px)); background: var(--panel); border-bottom: 1px solid var(--edge); }
+.bar b { font-size: 15px; letter-spacing: .04em; }
+.grow { flex: 1; }
+.field { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+select, input[type=range] { accent-color: var(--mint); }
+select { background: var(--panel-hi); color: var(--ink); border: 1px solid var(--edge); border-radius: 4px; padding: 4px 6px; font: inherit; }
+.btn { background: linear-gradient(#34353a, #26272b); color: var(--ink); border: 1px solid var(--edge); border-radius: 4px; padding: 5px 12px; font: 600 12px/1.2 inherit; cursor: pointer; }
+.btn.primary { background: var(--mint); color: #102a20; }
+.btn:focus-visible, select:focus-visible, .key:focus-visible { outline: 2px solid var(--mint); outline-offset: 1px; }
+.pill { font: 11px/1 var(--mono); padding: 4px 8px; border-radius: 999px; background: var(--panel-hi); color: var(--muted); }
+.pill.built { color: var(--mint); }
+.pill.building { color: var(--sunny); }
+.pill.failed { color: var(--coral); }
+.meters { display: inline-flex; gap: 3px; height: 22px; }
+.meters i { width: 8px; background: #0d0d0f; border-radius: 2px; position: relative; overflow: hidden; }
+.meters i::after { content: ""; position: absolute; inset: auto 0 0; height: calc(var(--level, 0) * 100%);
+  background: linear-gradient(to top, var(--mint) 0 70%, var(--sunny) 70% 90%, var(--coral) 90%); background-size: 100% 22px; background-position: bottom; }
+.meters i.clip { box-shadow: 0 0 0 1px var(--coral); }
+main { display: grid; gap: 12px; padding: 12px max(16px, env(safe-area-inset-left, 0px)) 24px; max-width: 1200px; margin: 0 auto; }
+.panel { background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; padding: 10px 12px; min-width: 0; }
+.panel-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin-bottom: 8px; }
+.panel-head h2 { margin: 0; font-size: 14px; }
+.meta { color: var(--muted); }
+.check { color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
+#faceplate iframe { display: block; width: 100%; }
+.controls { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); gap: 6px 28px; }
+.control { display: grid; grid-template-columns: 9em 1fr 6.5em; align-items: center; gap: 8px; min-width: 0; }
+.control .name { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.control output { font: 12px var(--mono); color: #8fe3a0; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.keys { display: flex; height: 110px; position: relative; user-select: none; touch-action: none; overflow-x: auto; }
+.key { flex: 1 0 28px; background: #e9e6dc; color: #555; border: 1px solid var(--edge); border-radius: 0 0 4px 4px; font: 10px/1 inherit;
+  display: flex; align-items: flex-end; justify-content: center; padding-bottom: 6px; cursor: pointer; }
+.key.black { flex: 0 0 20px; margin: 0 -10px; height: 64%; z-index: 1; background: #2a2b2f; color: #aaa; }
+.key.down { background: var(--mint); color: #102a20; }
+.log { margin: 0; max-height: 240px; overflow: auto; font: 12px/1.45 var(--mono); white-space: pre-wrap; color: var(--muted); }
+.log .error { color: var(--coral); }
+.log .ok { color: var(--mint); }
+@media (max-width: 600px) { .control { grid-template-columns: 7em 1fr 5.5em; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

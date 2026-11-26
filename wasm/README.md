@@ -10,6 +10,7 @@ BeagleBone Black (`arm32`), the Raspberry Pi 4 and 5 (`aarch64`) and the DAW plu
 ```sh
 make wasm          # → build/wasm/<name>.wasm, every plugin, the faceplates inside
 make wasm-test     # every plugin rendered natively and in WebAssembly, compared sample by sample
+make dev           # a page that plays the unit, rebuilt and reloaded on every save (below)
 node ../tools/render.mjs build/wasm/stock.wasm -w renders -l 4 -s YAFR.roomsize=0.9
 ```
 
@@ -18,6 +19,8 @@ node ../tools/render.mjs build/wasm/stock.wasm -w renders -l 4 -s YAFR.roomsize=
 | `unitwasm.c` | the host side of the unit ABI inside the module, and the `mh_*` functions JavaScript calls |
 | `unit-host.js` | loads a `.wasm` and runs its plugins: Node, pages and AudioWorklets alike (no Node APIs) |
 | `worklet.js` | an AudioWorkletProcessor (`metalhead-unit`) that runs one plugin |
+| `dev/` | the dev page `make dev` serves |
+| `../tools/devserver.mjs` | its server: the page, the unit, configui's faceplate host, the SD card folder; rebuilds on save |
 | `../tools/render.mjs` | renders every plugin to WAV, exactly as `unittest -w` does |
 | `../tools/wasmfaceplates.py` | puts faceplates into the `.wasm` as custom sections |
 | `../tools/wavcompare.py` | compares two folders of renders (`make wasm-test`) |
@@ -71,6 +74,32 @@ await unit.faceplate('EQ');            // its faceplate page
 In a page, `worklet.js` runs a plugin in the audio thread; its header shows the messages it
 takes (`set`, `trigger`, `midi`, `values`) and sends (`ready`, `log`, `midi`, `error`). It
 processes Web Audio's 128-frame quantum in blocks of 32 frames, small as on the device.
+
+## The dev page
+
+`make dev` builds the unit, then serves **http://127.0.0.1:8090/**:
+
+- the plugins of the unit, one at a time, playing in an AudioWorklet at 48 kHz;
+- its **faceplate**, run by configui's own `unit-ui.js` in its sandboxed `unit-frame.html`, exactly
+  as on the device, with levels and read-only values (a compressor's gain reduction) from the
+  audio thread; or **plain controls**, the unit's own value text next to each;
+- an **input**: a pattern like the renders (C3 E3 G3 C4 plucked, the notes into MIDI too), a
+  sawtooth drone, the microphone (needs localhost or https) or nothing; **Feed** says how many
+  of the unit's inputs get it (the Mutable units' CV inputs usually shouldn't);
+- **keys**: two octaves on screen and on the computer keyboard (Z to M, Q to U), and every Web
+  MIDI input (Chrome, Edge, Firefox);
+- the **log**: the unit's `log()`, its MIDI out, and the compiler's errors when a build fails.
+
+Save a source, a header or a faceplate and the server runs `make wasm` (only what changed
+compiles: an Essentials plugin in half a second, a Mutable module in about a second and a half);
+the page then reloads the unit in place, on the same plugin, with the values that were set.
+
+The faceplate host comes from metalhead-firmware's `host/configui`, next to the unit's
+repository or the SDK's (`DEV_ARGS="--configui <dir>"` otherwise; without it, plain controls).
+The SD card is `--sd <folder>`, `$METALHEAD_SD_ROOT` or `~/Music/metalhead`, as for the DAW
+plugins: its files (up to 64 MB, the device's secrets left out) are in the unit's memory.
+`DEV_ARGS="--port 8091 --host 0.0.0.0"` serves elsewhere; on a server, rather keep 127.0.0.1
+and reach it through SSH (`ssh -L 8090:127.0.0.1:8090 ...`): the page can run your unit.
 
 ## Like the device
 

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unit dev</title>
+<link rel="stylesheet" href="/dev/dev.css">
+</head>
+<body>
+<header class="bar">
+  <b id="bundle">…</b>
+  <label class="field">Plugin <select id="plugin"></select></label>
+  <span class="pill" id="build" title="Rebuilt on every save">loading</span>
+  <span class="grow"></span>
+  <button class="btn primary" id="audio">Start audio</button>
+  <label class="field">Input
+    <select id="source">
+      <option value="pattern">Pattern: C3 E3 G3 C4, plucked</option>
+      <option value="drone">Drone: sawtooth 110 Hz</option>
+      <option value="mic">Microphone</option>
+      <option value="none">Nothing</option>
+    </select>
+  </label>
+  <label class="field" title="How many of the unit's inputs get the input (CV inputs usually shouldn't)">Feed
+    <select id="feed"><option value="2">inputs 1–2</option><option value="1">input 1</option><option value="all">every input</option></select>
+  </label>
+  <label class="field">Volume <input type="range" id="volume" min="0" max="1" step="0.01" value="0.6"></label>
+  <span class="meters" id="out-meters" title="The unit's outputs"></span>
+</header>
+
+<main>
+  <section class="panel" id="controls-panel">
+    <div class="panel-head">
+      <h2 id="plugin-name">…</h2>
+      <span class="meta" id="plugin-meta"></span>
+      <span class="grow"></span>
+      <label class="check"><input type="checkbox" id="plain"> Plain controls</label>
+    </div>
+    <div id="faceplate"></div>
+    <div id="plain-controls" class="controls"></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>Keys</h2>
+      <span class="meta">Z–M and Q–U on the keyboard, or click; <span id="midi-state">Web MIDI: …</span></span>
+      <span class="grow"></span>
+      <button class="btn" id="oct-down" title="Octave down">−</button>
+      <span class="meta" id="octave"></span>
+      <button class="btn" id="oct-up" title="Octave up">+</button>
+    </div>
+    <div class="keys" id="keys"></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><h2>Log</h2><span class="grow"></span><button class="btn" id="clear">Clear</button></div>
+    <pre class="log" id="log"></pre>
+  </section>
+</main>
+
+<script src="/configui/unit-ui.js" onerror="window.UnitUI = null"></script>
+<script type="module" src="/dev/dev.js"></script>
+</body>
+</html>
