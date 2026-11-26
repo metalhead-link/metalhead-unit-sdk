@@ -11,6 +11,7 @@
 //   eq.input(0).set(samples);                              // up to unit.maxFrames floats per channel
 //   eq.process(48);                                        // one block
 //   eq.output(0)                                           // its samples
+//   eq.transport = { playing: true, tempo: 120, numerator: 4 }   // timeInfo from here on (the default)
 //
 // One UnitModule is one instance of the WebAssembly module: what the unit keeps in static
 // memory (its instance pools, Mutable's shared random generator) is shared by the plugin

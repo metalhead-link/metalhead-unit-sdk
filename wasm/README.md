@@ -94,8 +94,12 @@ Save a source, a header or a faceplate and the server runs `make wasm` (only wha
 compiles: an Essentials plugin in half a second, a Mutable module in about a second and a half);
 the page then reloads the unit in place, on the same plugin, with the values that were set.
 
-The faceplate host comes from metalhead-firmware's `host/configui`, next to the unit's
-repository or the SDK's (`DEV_ARGS="--configui <dir>"` otherwise; without it, plain controls).
+The faceplate host is configui's own `unit-ui.js` and `unit-frame.html`: from a
+metalhead-firmware checkout next to the unit's repository or the SDK's when there is one
+(`DEV_ARGS="--configui <dir>"` for another), else the copy in `wasm/dev/configui/`. **Tempo** and
+**Playing** set the transport the unit sees (`timeInfo`: 120 BPM, playing, by default), to try
+tempo sync and what a unit does when the band stops; `unittest` and `render.mjs` always render
+at 120 BPM, playing.
 The SD card is `--sd <folder>`, `$METALHEAD_SD_ROOT` or `~/Music/metalhead`, as for the DAW
 plugins: its files (up to 64 MB, the device's secrets left out) are in the unit's memory.
 `DEV_ARGS="--port 8091 --host 0.0.0.0"` serves elsewhere; on a server, rather keep 127.0.0.1

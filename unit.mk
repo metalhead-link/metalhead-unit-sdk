@@ -151,8 +151,9 @@ $(foreach m,$(MACHINES),$(eval $(call MACHINE_RULES,$(m))))
 # `make test`: the plugins of both boards compiled for the Mac and run through the ABI by
 # tools/unittest.c, with the address and undefined-behaviour sanitizers.
 # TEST_ARGS="-v -r <sd card folder> -w <folder for WAV renders>".
-HOST_CC ?= clang
-HOST_CXX ?= clang++
+# clang where there is one (macOS), else gcc (Linux): both have the sanitizers
+HOST_CC ?= $(if $(shell command -v clang 2>/dev/null),clang,gcc)
+HOST_CXX ?= $(if $(shell command -v clang++ 2>/dev/null),clang++,g++)
 HOST_FLAGS := -O1 -g -Wall -fsanitize=address,undefined -fno-sanitize-recover=undefined -I$(UNITS_DIR)/include
 HOST_PLUGINS := $(strip $(PLUGINS) $(PLUGINS_arm32) $(PLUGINS_aarch64))
 HOST_SRCS := $(sort $(SRCS) $(SRCS_arm32) $(SRCS_aarch64))

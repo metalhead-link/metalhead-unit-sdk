@@ -189,10 +189,17 @@ async function connectNode() {
 	state.node = node;
 	state.source?.connect(node);
 	node.connect(state.out);
+	sendTransport();
 	report();
 }
 
 // Levels always (the output meters), read-only values while there are any
+// The transport the unit sees: tempo and playing from the bar; position from the frames played
+function sendTransport() {
+	const tempo = Math.min(400, Math.max(20, Number($('tempo').value) || 120));
+	state.node?.port.postMessage({ transport: { playing: $('playing').checked, tempo, numerator: 4 } });
+}
+
 function report() {
 	const p = plugin();
 	state.node?.port.postMessage({ report: { meters: true, values: p ? p.params.filter((q) => q.flags & FLAGS.READONLY).map((q) => q.name) : [] } });
@@ -351,6 +358,8 @@ $('plain').addEventListener('change', () => buildFaceplate());
 $('audio').addEventListener('click', () => startAudio().catch((e) => log(e.message, 'error')));
 $('source').addEventListener('change', () => setSource());
 $('feed').addEventListener('change', () => connectNode());
+$('tempo').addEventListener('change', sendTransport);
+$('playing').addEventListener('change', sendTransport);
 $('volume').addEventListener('input', () => { if (state.out) state.out.gain.value = Number($('volume').value); });
 $('oct-down').addEventListener('click', () => { state.octave = Math.max(1, state.octave - 1); buildKeys(); });
 $('oct-up').addEventListener('click', () => { state.octave = Math.min(8, state.octave + 1); buildKeys(); });

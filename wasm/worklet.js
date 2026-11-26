@@ -13,6 +13,7 @@
 //   node.port.postMessage({ trigger: 'kick', velocity: 1 });
 //   node.port.postMessage({ midi: [0x90, 60, 100] });
 //   node.port.postMessage({ values: ['gr'] });            // asks for current values
+//   node.port.postMessage({ transport: { playing: true, tempo: 96, numerator: 4 } });   // timeInfo
 //   node.port.postMessage({ report: { meters: true, values: ['gr'] } });   // about 15 a second:
 //                                                         // { meters: { inputs, outputs } } in dBFS
 //                                                         // (null for silence), { values: {...} }
@@ -46,6 +47,7 @@ class UnitProcessor extends AudioWorkletProcessor {
 				if (data.set !== undefined) this.instance.set(data.set, data.value);
 				else if (data.trigger !== undefined) this.instance.trigger(data.trigger, data.velocity);
 				else if (data.midi) this.instance.midi(data.midi);
+				else if (data.transport) Object.assign(this.instance.transport, data.transport);
 				else if (data.report) this.report = { meters: !!data.report.meters, values: data.report.values ?? [] };
 				else if (data.values) this.port.postMessage({ values: Object.fromEntries(data.values.map((n) => [n, this.instance.value(n)])) });
 			} catch (e) {
