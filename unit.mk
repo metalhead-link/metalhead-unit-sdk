@@ -22,6 +22,10 @@
 #   $(BUILD)/arm32/$(NAME).unt      BeagleBone Black
 #   $(BUILD)/aarch64/$(NAME).unt    Raspberry Pi 4 and 5
 # `make arm32` or `make aarch64` builds just one.
+#
+# `make wasm` builds the same plugins (all of them, as the host test does) for WebAssembly:
+# $(BUILD)/wasm/$(NAME).wasm, with the faceplates inside, for Node, pages and AudioWorklets
+# (wasm/README.md). `make wasm-test` renders every plugin there and natively and compares.
 
 UNITS_DIR := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
 
@@ -108,7 +112,7 @@ $(BUILD)/%/bundle.c: FORCE
 	  for p in $(bundle_plugins); do printf 'UnitPluginEntry %s;\n' $$p; done; \
 	  printf 'UNIT_BUNDLE("%s", %s);\n' '$(BUNDLE)' '$(subst $(space),$(comma) ,$(bundle_plugins))'; } > $@.new
 	@if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; echo "generated $@"; fi
-bundle_plugins = $(if $(filter host,$*),$(HOST_PLUGINS),$(call machine_plugins,$*))
+bundle_plugins = $(if $(filter host wasm,$*),$(HOST_PLUGINS),$(call machine_plugins,$*))
 
 FORCE:
 
@@ -165,6 +169,46 @@ $(BUILD)/describe.json: $(BUILD)/host/describe
 
 describe: $(BUILD)/describe.json
 
+# --- WebAssembly (wasm/README.md) -------------------------------------------------------------
+# clang with the wasm32 target, wasm-ld, wasi-libc and, for C++ units, its libc++ (Debian:
+# clang-14 lld-14 wasi-libc libc++-14-dev-wasm32 libc++abi-14-dev-wasm32; elsewhere wasi-sdk,
+# with WASM_SYSROOT=<wasi-sdk>/share/wasi-sysroot). Units are compiled as they are; unitwasm.c
+# is the host side of the ABI inside the module.
+WASM_CC ?= $(or $(shell command -v clang-14 2>/dev/null),clang)
+WASM_CXX ?= $(or $(shell command -v clang++-14 2>/dev/null),clang++)
+WASM_SYSROOT ?=
+WASM_FLAGS := --target=wasm32-wasi $(if $(WASM_SYSROOT),--sysroot=$(WASM_SYSROOT)) -O2 -msimd128 -Wall -I$(UNITS_DIR)/include
+WASM_SRCS := $(HOST_SRCS)
+# C++ units link libc++; C ones don't need it installed
+WASM_LD := $(if $(filter %.cc %.cpp,$(WASM_SRCS)),$(WASM_CXX),$(WASM_CC))
+WASM_FACEPLATE_FILES := $(foreach f,$(FACEPLATES),$(lastword $(subst =, ,$(f))))
+
+define WASM_SOURCE_RULE
+$(call obj,wasm,$(1)): $(1) $(UNITS_DIR)/include/unit_abi.h
+	@mkdir -p $$(dir $$@)
+	$(if $(filter %.c,$(1)),$(WASM_CC) $(WASM_FLAGS) -std=gnu11 $(EXTRA_CFLAGS),$(WASM_CXX) $(WASM_FLAGS) -std=gnu++14 -fno-exceptions -fno-rtti -fno-threadsafe-statics $(EXTRA_CXXFLAGS)) -c -o $$@ $$<
+endef
+$(foreach s,$(WASM_SRCS) $(BUILD)/wasm/bundle.c $(UNITS_DIR)/wasm/unitwasm.c,$(eval $(call WASM_SOURCE_RULE,$(s))))
+
+# A reactor module: no main; _initialize runs C++ static constructors. 1 MB of stack.
+$(BUILD)/wasm/$(NAME).wasm: $(foreach s,$(WASM_SRCS) $(BUILD)/wasm/bundle.c $(UNITS_DIR)/wasm/unitwasm.c,$(call obj,wasm,$(s))) \
+		$(UNITS_DIR)/tools/wasmfaceplates.py $(WASM_FACEPLATE_FILES)
+	$(WASM_LD) --target=wasm32-wasi $(if $(WASM_SYSROOT),--sysroot=$(WASM_SYSROOT)) -mexec-model=reactor -O2 \
+		-Wl,-z,stack-size=1048576 -o $@.tmp $(filter %.o,$^) -lm
+	python3 $(UNITS_DIR)/tools/wasmfaceplates.py $(foreach f,$(FACEPLATES),--faceplate $(f)) $@.tmp $@
+	@rm -f $@.tmp
+
+wasm: $(BUILD)/wasm/$(NAME).wasm
+
+# Every plugin rendered natively (unittest -n -w) and in WebAssembly (tools/render.mjs) with
+# the same input; they must agree to within WASM_TOLERANCE steps of 16 bits.
+WASM_TOLERANCE ?= 2
+wasm-test: $(BUILD)/host/unittest $(BUILD)/wasm/$(NAME).wasm
+	@rm -rf $(BUILD)/wasm-test && mkdir -p $(BUILD)/wasm-test/native $(BUILD)/wasm-test/wasm
+	$(BUILD)/host/unittest -n -l 2 -w $(BUILD)/wasm-test/native > $(BUILD)/wasm-test/native.log
+	node $(UNITS_DIR)/tools/render.mjs $(BUILD)/wasm/$(NAME).wasm -l 2 -w $(BUILD)/wasm-test/wasm > $(BUILD)/wasm-test/wasm.log
+	python3 $(UNITS_DIR)/tools/wavcompare.py --tolerance $(WASM_TOLERANCE) $(BUILD)/wasm-test/native $(BUILD)/wasm-test/wasm
+
 # The largest stack frames, per machine. A unit gets 32 KB of stack on the device; recursion and
 # calls nest frames, so leave room. Overflowing it stops the plugin (README.md).
 stack: all
@@ -175,4 +219,4 @@ stack: all
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all clean test describe stack FORCE $(MACHINES) $(foreach m,$(MACHINES),disasm-$(m))
+.PHONY: all clean test describe stack wasm wasm-test FORCE $(MACHINES) $(foreach m,$(MACHINES),disasm-$(m))

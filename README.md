@@ -49,7 +49,11 @@ upload either the bundle or the separate files, not both (a plugin name can only
 | `tools/mkunit.py` | ELF → `.unt` converter (`--faceplate Plugin=file.html`) |
 | `tools/unitfile.py` | a `.unt` file's resources: list, add, extract or strip its faceplates |
 | `tools/upload_units.py` | rebuilds every unit and uploads them over the USB serial port (`--bbb`, `--reboot`, unit names; `-h`) |
-| `tools/unittest.c` | `make test`: the plugins compiled for the Mac and exercised through the ABI |
+| `tools/unittest.c` | `make test`: the plugins compiled for the Mac and exercised through the ABI (`-w` renders WAVs, `-n` renders without testing first) |
+| `daw/` | the plugins as CLAP, VST3 and AudioUnit plugins for a DAW on the Mac ([daw/README.md](daw/README.md)) |
+| `wasm/` | the plugins in WebAssembly, for Node, pages and AudioWorklets: `make wasm`, `make wasm-test` ([wasm/README.md](wasm/README.md)) |
+| `tools/render.mjs`, `tools/wavcompare.py` | renders a `.wasm`'s plugins as `unittest -w` does; compares two folders of renders |
+| `tools/wasmfaceplates.py` | puts faceplates into a `.wasm` (custom sections) |
 | `tools/describe.c` | `make describe`: the plugins and parameters as JSON (`build/describe.json`), for a store and faceplate demos |
 | `doc/faceplates.md` | a plugin's own user interface (HTML/JS) in configui and the store: the sandbox and the `metalhead` API |
 | `doc/unit-abi-overview.pdf` | printable ABI overview; regenerate with `tools/abi_overview.py` (needs reportlab) |

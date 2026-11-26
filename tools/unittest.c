@@ -7,14 +7,17 @@
  * and runs process() with parameter events: every settable parameter is set to its minimum,
  * maximum and default, and getParamValue() has to report each value back.
  *
- *   build/host/unittest [-r <sd card folder>] [-v] [-w <folder>] [-l <seconds>] [-s Plugin.param=value ...]
+ *   build/host/unittest [-r <sd card folder>] [-v] [-w <folder>] [-l <seconds>] [-s Plugin.param=value ...] [-n]
  *
  * -r maps the unit's file access (/samples/drums/...) to a folder on the Mac; without it the
  * unit sees no files. -v prints every parameter. -w renders a few seconds of each plugin at its
  * defaults, playing notes into midiIn and a plucked sawtooth into its inputs, to
  * <folder>/<plugin>.wav (outputs 1 and 2). -l sets how long (default 4 s, at most 16); -s sets a
  * parameter for the render (plain value; repeat it for more): the store's sound samples play
- * each plugin with settings that show it off. Exits with 1 if anything failed.
+ * each plugin with settings that show it off. -n renders without testing first: the tests run
+ * the plugins, which moves state some units share (Mutable's random generator), so only renders
+ * made with -n match tools/render.mjs's of the WebAssembly build (`make wasm-test`). Exits with
+ * 1 if anything failed.
  *
  * The native build differs from the device: other compiler, other libc (memcpy and friends),
  * no relocations. It tests the plugin logic and the ABI usage, not the code generation.
@@ -40,6 +43,7 @@ static int renderSeconds = 4;
 static struct { const char * plugin; size_t pluginLength; const char * param; size_t paramLength; double value; } settings[MAX_EVENTS * 4];
 static int settingCount;
 static int verbose;
+static int renderOnly;
 static int failures;
 static int midiSent;
 
@@ -443,7 +447,7 @@ static void renderPlugin(const UnitPlugin * plugin) {
     printf("  rendered %s: peak %.3f, rms %.4f, %.1f%% of real time on this Mac (sanitized build)\n",
            path, peak, sqrt(sum / (2.0 * RENDER_FRAMES)), 100 * seconds / renderSeconds);
     CHECK(finite, "%s: rendered output is not finite", plugin->name);
-    CHECK(outputs == 0 || peak > 1e-4F, "%s: rendered silence", plugin->name);
+    CHECK(outputs == 0 || peak > 1e-4F || renderOnly, "%s: rendered silence", plugin->name);   // -n: compared, not judged
     if (plugin->releaseInstance) {
         plugin->releaseInstance(instance);
     }
@@ -455,6 +459,8 @@ int main(int argc, char ** argv) {
             root = argv[++i];
         } else if (strcmp(argv[i], "-v") == 0) {
             verbose = 1;
+        } else if (strcmp(argv[i], "-n") == 0) {
+            renderOnly = 1;
         } else if (strcmp(argv[i], "-w") == 0 && i + 1 < argc) {
             renderFolder = argv[++i];
         } else if (strcmp(argv[i], "-l") == 0 && i + 1 < argc && atoi(argv[i + 1]) >= 1 && atoi(argv[i + 1]) <= MAX_RENDER_SECONDS) {
@@ -471,7 +477,7 @@ int main(int argc, char ** argv) {
             settings[settingCount].value = atof(eq + 1);
             settingCount++;
         } else {
-            fprintf(stderr, "usage: %s [-r <sd card folder>] [-v] [-w <folder>] [-l <seconds>] [-s Plugin.param=value ...]\n", argv[0]);
+            fprintf(stderr, "usage: %s [-r <sd card folder>] [-v] [-w <folder>] [-l <seconds>] [-s Plugin.param=value ...] [-n]\n", argv[0]);
             return 2;
         }
     }
@@ -492,7 +498,9 @@ int main(int argc, char ** argv) {
         for (uint32_t j = 0; j < i; j++) {
             CHECK(!plugin || strcmp(factory->getPlugin(j)->name, plugin->name) != 0, "two plugins called %s", plugin->name);
         }
-        testPlugin(plugin, i);
+        if (!renderOnly) {
+            testPlugin(plugin, i);
+        }
         if (renderFolder && plugin && plugin->createInstance) {
             renderPlugin(plugin);
         }
