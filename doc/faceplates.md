@@ -8,9 +8,10 @@ store runs it as a live demo. A faceplate is
 responsive (the frame is as wide as the panel it sits in; height is up to the faceplate), and
 it reaches the unit only through the `metalhead` object described here.
 
-`metalhead-essentials` has six faceplates and the kit they share (`faceplates/kit.js`: knobs,
-switches, selectors, meters, canvas displays), and `tools/build-store.py`, which checks and
-packages them. Start from one of those.
+Start from the template's (`template/faceplates/Synth.html`, copied by `tools/newunit.py`), written
+against the **kit** in this SDK's `faceplates/` (knobs, switches, selectors, meters, canvas
+displays; below). metalhead-essentials has six more faceplates on the same kit to learn from.
+`make dev` (wasm/README.md) shows a faceplate on the unit itself, running in the browser.
 
 ## Where it comes from
 
@@ -99,19 +100,47 @@ width, not the screen's, so they work like container queries. Use pointer events
 mouse, touch and pen), `touch-action: none` on controls you drag so the page doesn't scroll
 instead, and targets of 30 pixels or more. Double-tap is the touch equivalent of a double-click.
 
+## The kit
+
+`faceplates/kit.js` and `kit.css` bind controls to parameters, so most faceplates are markup.
+Link them (`<link rel="stylesheet" href="kit.css">`, `<script src="kit.js"></script>`); the
+build inlines them.
+
+| element | |
+|---|---|
+| `<mh-knob param="cutoff" label="Cutoff" taper="log">` | drag up and down (or sideways), arrow keys, double-tap for the default; `format="percent"` shows 0..1 as %, `accent="sunny\|coral\|blue"` |
+| `<mh-switch param="bypass">Bypass</mh-switch>` | a button with an LED: min or max |
+| `<mh-select param="mode" labels="LP,BP,HP">` | one button per step |
+| `<mh-meter source="out" channel="1">` | a level (`in`, `out`), or `source="param" param="gr"` for a read-only parameter |
+| `<mh-value param="gr">` | the value as the unit writes it |
+
+For your own drawing, `MH` (in the page after kit.js): `MH.value(name)` and `MH.text(name)`,
+`MH.set(name, v)`, `MH.hold(name, on)` around a gesture of your own, `MH.onChange(fn(name))`,
+`MH.display('#id', (ctx, w, h) => ...)` for a canvas that redraws on changes and resizes,
+`MH.redraw()`, `MH.onMeters(fn)`, and helpers for frequency displays (`MH.frequencyGrid`,
+`MH.curve`, `MH.freqX`). Theme colours are CSS variables (`--mint`, `--sunny`, `--coral`,
+`--blue`, ...) and `MH.cssColor('--mint')`. The comment at the top of `kit.js` has the details.
+
+Read-only parameters (a gain reduction, an LFO's current position) reach the faceplate as
+`param` events: a few times a second from a device, about 15 times a second in `make dev`.
+
 ## Packaging
 
 A faceplate is one file, `<Plugin>.html`, at most 256 KB with everything inlined, stored gzip
-compressed in the unit file's resources (the SDK README's *File format*). Name it in the
-Makefile and `mkunit.py` puts it in:
+compressed in the unit file's resources (the SDK README's *File format*). With the kit, name the
+plugins whose pages are in `faceplates/<Plugin>.html` and the build inlines and adds them:
 
 ```make
-FACEPLATES := EQ=faceplates/EQ.html Delay=faceplates/Delay.html
+FACEPLATE_SOURCES := EQ Delay
 ```
+
+A page you inline yourself goes in directly: `FACEPLATES := EQ=build/EQ.html` (`mkunit.py`
+puts every one into the unit file, and `make wasm` into the `.wasm`).
 
 `tools/unitfile.py` lists a file's faceplates, adds or replaces them in a built file, extracts
 one, or strips them all (for firmware from before resources, which refuses a file that has them).
-metalhead-essentials' `tools/build-store.py` inlines `kit.css`/`kit.js`, checks that every
+`tools/faceplate.py` does the inlining for `FACEPLATE_SOURCES`. metalhead-essentials'
+`tools/build-store.py` checks, for the store, that every
 `param="..."` names a real parameter of the plugin (from `make describe`), and adds the result to
 both boards' unit files for the store, which takes its demos from those files too.
 

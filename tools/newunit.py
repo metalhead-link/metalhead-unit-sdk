@@ -3,7 +3,10 @@
 copies it to <directory>, names the plugin <Name>, the unit file <name> and the entry function
 <name>_plugin, and points the Makefile's SDK= at this SDK. Builds and runs nothing.
 
-    newunit.py <directory> <Name> [--description "Fuzz with a tone stack"]
+    newunit.py <directory> <Name> [--description "Fuzz with a tone stack"] [--vendor "Your name"]
+
+The vendor (shown with the plugin in configui and the store) is --vendor, else git's user.name,
+else "independent": never "metalhead", which reads as an official unit.
 
 <Name> is the plugin's name in [units] lines: letters, digits and _, starting with a letter,
 at most 31 characters, and unused by the other unit files on the device.
@@ -12,6 +15,7 @@ import argparse
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -23,6 +27,7 @@ def main():
     ap.add_argument('directory')
     ap.add_argument('name')
     ap.add_argument('--description')
+    ap.add_argument('--vendor')
     args = ap.parse_args()
     name = args.name
     if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,30}', name):
@@ -42,6 +47,14 @@ def main():
     text = text.replace(' * Synth: the starting point for a new unit (tools/newunit.py copies this directory).',
                         f' * {name}: made from the SDK\'s template (tools/newunit.py).')
     text = text.replace('synth Synth', f'{lower} {name}').replace('synth:1', f'{lower}:1').replace('synth:2', f'{lower}:2').replace('.Launchkey_Mini synth', f'.Launchkey_Mini {lower}')
+    vendor = args.vendor
+    if not vendor:
+        try:
+            vendor = subprocess.run(['git', 'config', 'user.name'], capture_output=True, text=True).stdout.strip()
+        except OSError:
+            vendor = ''
+    vendor = (vendor or 'independent').replace('"', "'")
+    text = text.replace('.vendor = "metalhead"', f'.vendor = "{vendor}"')
     if args.description:
         text = re.sub(r'\.description = "[^"]*"', f'.description = "{args.description}"', text)
     source.write_text(text)
@@ -65,7 +78,7 @@ def main():
                                       'make test          # through the ABI, with sanitizers\nmake wasm-test     # same sound natively and in WebAssembly\n'
                                       f'make               # build/aarch64/{lower}.unt, build/arm32/{lower}.unt\n```\n')
     (target / '.gitignore').write_text('build/\n')
-    print(f'{target}: unit {name} (/units/{name}.unt), plugin {name}, source {source.name}, faceplate faceplates/{page.name}')
+    print(f'{target}: unit {name} (/units/{name}.unt), plugin {name} by {vendor}, source {source.name}, faceplate faceplates/{page.name}')
     print(f'next: cd {args.directory} && make dev')
 
 

@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- No network, also where no server sends this as a header (configui opened from a file, over
+     USB): metalhead-connect's header says the same, and adds the sandbox and frame-ancestors. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; base-uri 'none'; form-action 'none'">
+<title>faceplate</title>
+<!-- The frame is sized to the page, so it never scrolls: a scrollbar would change the width,
+     the layout and the height it reports. -->
+<style>html { overflow: hidden; } html, body { margin: 0; background: transparent; }</style>
+<script data-mh-bridge>
+'use strict';
+// The frame a unit's faceplate runs in. configui (unit-ui.js) loads this page into an iframe
+// with sandbox="allow-scripts": an opaque origin, no cookies, storage, popups, forms or top
+// navigation. Its Content-Security-Policy (the <meta> above, and metalhead-connect's header):
+// no network at all. The parent sends the faceplate's HTML with a MessagePort; this script puts
+// the HTML into the page, gives it the `metalhead` object below, and talks to the parent only
+// through that port. Nothing here is a security boundary: configui checks every message.
+(() => {
+  const FLAGS = Object.freeze({
+    STEPPED: 1 << 0, PERIODIC: 1 << 1, HIDDEN: 1 << 2, READONLY: 1 << 3, BYPASS: 1 << 4,
+    AUTOMATABLE: 1 << 5, ENUM: 1 << 16, TRIGGER: 1 << 24,
+  });
+  let port = null;
+  let info = null;
+  const byName = new Map();
+  const values = new Map();
+  const listeners = new Map();
+  let resolveReady;
+  const ready = new Promise((resolve) => { resolveReady = resolve; });
+
+  const send = (m) => { if (port) port.postMessage(m); };
+  const emit = (event, ...args) => {
+    for (const fn of listeners.get(event) || []) {
+      try { fn(...args); } catch (e) { console.error(e); }
+    }
+  };
+
+  function applyTheme(theme) {
+    if (!theme) return;
+    const root = document.documentElement;
+    root.style.colorScheme = theme.mode === 'light' ? 'light' : 'dark';
+    for (const [k, v] of Object.entries(theme.colors || {})) {
+      if (/^[a-zA-Z0-9]+$/.test(k) && typeof v === 'string') root.style.setProperty('--mh-' + k, v);
+    }
+    for (const f of theme.fonts || []) {
+      try {
+        const face = new FontFace(f.family, f.data, { weight: f.weight || 'normal', style: f.style || 'normal' });
+        face.load().then(() => document.fonts.add(face), () => {});
+      } catch { /* a font the browser can't use: the fallback stays */ }
+    }
+  }
+
+  window.metalhead = Object.freeze({
+    api: 1,
+    flags: FLAGS,
+    // Resolves with { api, unit, params, values, enabled, reason, theme, demo } once configui answered.
+    ready,
+    get unit() { return info ? info.unit : null; },
+    get params() { return info ? info.params : []; },
+    get enabled() { return info ? info.enabled : false; },
+    get demo() { return info ? !!info.demo : false; },
+    param: (name) => byName.get(name) || null,
+    // { value, text } as last reported, or null
+    value: (name) => values.get(name) || null,
+    // Sets a parameter (a plain value in min..max); the confirmed value comes back as a 'param' event.
+    set(name, value) { send({ t: 'set', name: String(name), value: Number(value) }); },
+    // Fires a trigger parameter, with its maximum or the value given (a velocity).
+    trigger(name, value) { send({ t: 'trigger', name: String(name), value: value === undefined ? null : Number(value) }); },
+    // A gesture on a parameter began or ended: while it lasts, values polled from the device
+    // don't move it back, and others in the room see whose finger is on it.
+    touch(name, on) { send({ t: 'touch', name: String(name), on: !!on }); },
+    // Asks for 'meters' events: this unit's input and output levels in dBFS.
+    meters(on) { send({ t: 'meters', on: !!on }); },
+    log(text) { send({ t: 'log', text: String(text).slice(0, 200) }); },
+    // Events: 'param' (name, {value, text, remote}), 'state' ({enabled, reason}), 'touch' (name,
+    // on: someone else), 'meters' ({inputs, outputs}: dBFS or null), 'theme' (theme).
+    on(event, fn) {
+      if (!listeners.has(event)) listeners.set(event, new Set());
+      listeners.get(event).add(fn);
+      return () => listeners.get(event).delete(fn);
+    },
+  });
+
+  function receive(e) {
+    const m = e.data;
+    if (!m || typeof m !== 'object') return;
+    switch (m.t) {
+      case 'hello':
+        if (info) return;
+        info = { api: m.api, unit: m.unit, params: m.params, values: m.values, enabled: m.enabled, reason: m.reason, theme: m.theme, demo: m.demo };
+        for (const p of m.params || []) byName.set(p.name, p);
+        for (const [k, v] of Object.entries(m.values || {})) values.set(k, v);
+        applyTheme(m.theme);
+        document.documentElement.classList.toggle('mh-disabled', !m.enabled);
+        resolveReady(info);
+        break;
+      case 'param':
+        values.set(m.name, { value: m.value, text: m.text });
+        emit('param', m.name, { value: m.value, text: m.text, remote: !!m.remote });
+        break;
+      case 'state':
+        if (info) { info.enabled = !!m.enabled; info.reason = m.reason || null; }
+        document.documentElement.classList.toggle('mh-disabled', !m.enabled);
+        emit('state', { enabled: !!m.enabled, reason: m.reason || null });
+        break;
+      case 'touch':
+        emit('touch', m.name, !!m.on);
+        break;
+      case 'meters':
+        emit('meters', { inputs: m.inputs || [], outputs: m.outputs || [] });
+        break;
+      case 'theme':
+        applyTheme(m.theme);
+        emit('theme', m.theme);
+        break;
+      case 'ping':
+        send({ t: 'pong', n: m.n });
+        break;
+    }
+  }
+
+  // The faceplate's HTML into this page. Scripts that come from DOMParser don't run, so each one
+  // is replaced by a fresh copy, in document order, which runs as it is inserted.
+  function inject(html) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    for (const a of doc.documentElement.attributes) if (a.name !== 'style') document.documentElement.setAttribute(a.name, a.value);
+    for (const a of doc.body.attributes) document.body.setAttribute(a.name, a.value);
+    for (const n of [...doc.head.childNodes]) {
+      if (n.nodeName === 'BASE' || (n.nodeName === 'META' && n.hasAttribute('http-equiv'))) continue;
+      document.head.append(document.adoptNode(n));
+    }
+    for (const n of [...doc.body.childNodes]) document.body.append(document.adoptNode(n));
+    for (const old of document.querySelectorAll('script:not([data-mh-bridge])')) {
+      const s = document.createElement('script');
+      for (const a of old.attributes) s.setAttribute(a.name, a.value);
+      s.textContent = old.textContent;
+      old.replaceWith(s);
+    }
+  }
+
+  // The parent sizes the frame to what it reports.
+  let lastHeight = 0;
+  function reportHeight() {
+    const height = Math.ceil(document.documentElement.getBoundingClientRect().height);
+    if (height !== lastHeight) {
+      lastHeight = height;
+      send({ t: 'resize', height });
+    }
+  }
+
+  addEventListener('message', function boot(e) {
+    if (e.source !== window.parent || !e.data || e.data.t !== 'load' || typeof e.data.html !== 'string' || !e.ports[0]) return;
+    removeEventListener('message', boot);
+    port = e.ports[0];
+    port.onmessage = receive;
+    try {
+      inject(e.data.html);
+    } catch (err) {
+      send({ t: 'log', text: 'faceplate failed to load: ' + err.message });
+    }
+    new ResizeObserver(reportHeight).observe(document.documentElement);
+    reportHeight();
+    send({ t: 'ready', api: 1 });
+  });
+})();
+</script>
+</head>
+<body></body>
+</html>

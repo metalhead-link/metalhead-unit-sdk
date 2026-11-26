@@ -317,11 +317,26 @@ static void testPlugin(const UnitPlugin * plugin, uint32_t index) {
 #define MAX_RENDER_SECONDS 16
 #define MAX_RENDER_FRAMES  (MAX_RENDER_SECONDS * 48000)
 
-static void writeWav(const char * path, const float * left, const float * right, int frames) {
+// The -w folder and its parents, like mkdir -p
+static void makeFolder(const char * folder) {
+    char path[1024];
+    snprintf(path, sizeof(path), "%s", folder);
+    for (char * p = path + 1; *p; p++) {
+        if (*p == '/') {
+            *p = 0;
+            mkdir(path, 0755);
+            *p = '/';
+        }
+    }
+    mkdir(path, 0755);
+}
+
+// 1 when the file was written
+static int writeWav(const char * path, const float * left, const float * right, int frames) {
     FILE * f = fopen(path, "wb");
     if (!f) {
         CHECK(0, "can't write %s", path);
-        return;
+        return 0;
     }
     uint32_t dataSize = (uint32_t)frames * 4;
     uint32_t riffSize = 36 + dataSize;
@@ -339,6 +354,7 @@ static void writeWav(const char * path, const float * left, const float * right,
         fwrite(s, 2, 2, f);
     }
     fclose(f);
+    return 1;
 }
 
 // A fresh instance at its defaults; a note every half second into midiIn (C3 E3 G3 C4, note off
@@ -443,8 +459,13 @@ static void renderPlugin(const UnitPlugin * plugin) {
     }
     char path[1024];
     snprintf(path, sizeof(path), "%s/%s.wav", renderFolder, plugin->name);
-    writeWav(path, left, right, RENDER_FRAMES);
-    printf("  rendered %s: peak %.3f, rms %.4f, %.1f%% of real time on this Mac (sanitized build)\n",
+    if (!writeWav(path, left, right, RENDER_FRAMES)) {
+        if (plugin->releaseInstance) {
+            plugin->releaseInstance(instance);
+        }
+        return;
+    }
+    printf("  rendered %s: peak %.3f, rms %.4f, %.1f%% of real time here (sanitized build)\n",
            path, peak, sqrt(sum / (2.0 * RENDER_FRAMES)), 100 * seconds / renderSeconds);
     CHECK(finite, "%s: rendered output is not finite", plugin->name);
     CHECK(outputs == 0 || peak > 1e-4F || renderOnly, "%s: rendered silence", plugin->name);   // -n: compared, not judged
@@ -463,6 +484,7 @@ int main(int argc, char ** argv) {
             renderOnly = 1;
         } else if (strcmp(argv[i], "-w") == 0 && i + 1 < argc) {
             renderFolder = argv[++i];
+            makeFolder(renderFolder);
         } else if (strcmp(argv[i], "-l") == 0 && i + 1 < argc && atoi(argv[i + 1]) >= 1 && atoi(argv[i + 1]) <= MAX_RENDER_SECONDS) {
             renderSeconds = atoi(argv[++i]);
         } else if (strcmp(argv[i], "-s") == 0 && i + 1 < argc && settingCount < (int)(sizeof(settings) / sizeof(settings[0])) &&

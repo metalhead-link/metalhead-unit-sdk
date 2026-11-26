@@ -40,25 +40,27 @@ $(BUILD)/faceplates/%.html: faceplates/%.html $(UNITS_DIR)/faceplates/kit.css $(
 
 # BeagleBone Black: the same toolchain and libgcc variant as the firmware (ARM, not Thumb;
 # see LD_OPTS in metalhead-firmware's ccs/wormhole/Makefile)
-CROSSPATH ?= /Applications/ARM/bin
+# Found on the PATH (Debian's gcc-arm-none-eabi), else Arm's macOS install
+CROSSPATH ?= $(or $(patsubst %/,%,$(dir $(shell command -v arm-none-eabi-gcc 2>/dev/null))),/Applications/ARM/bin)
 CC_arm32 := $(CROSSPATH)/arm-none-eabi-gcc
 OBJDUMP_arm32 := $(CROSSPATH)/arm-none-eabi-objdump
-LIBGCC_arm32 ?= /Applications/ARM/lib/gcc/arm-none-eabi/14.3.1/arm/v5te/hard/libgcc.a
+LIBGCC_arm32 ?= $(firstword $(wildcard /usr/lib/gcc/arm-none-eabi/*/arm/v5te/hard/libgcc.a $(CROSSPATH)/../lib/gcc/arm-none-eabi/*/arm/v5te/hard/libgcc.a))
 CFLAGS_arm32 := -mcpu=cortex-a8 -mfpu=neon -mfloat-abi=hard -marm
 
 # Raspberry Pi 4 and 5: the same toolchain as metalhead-firmware's rpi5/metalhead. One file for
 # both, so ARMv8.0 code (the Pi 4's Cortex-A72 has none of the Pi 5's ARMv8.2: no LSE atomics,
 # dot product or half-precision arithmetic), scheduled for the Pi 5's Cortex-A76
-CROSSPATH_AARCH64 ?= /Applications/ArmGNUToolchain/15.3.rel2/aarch64-none-elf/bin
+# Found on the PATH, else the newest Arm GNU Toolchain in /Applications (macOS)
+CROSSPATH_AARCH64 ?= $(or $(patsubst %/,%,$(dir $(shell command -v aarch64-none-elf-gcc 2>/dev/null))),$(lastword $(sort $(wildcard /Applications/ArmGNUToolchain/*/aarch64-none-elf/bin))),/Applications/ArmGNUToolchain/aarch64-none-elf/bin)
 CC_aarch64 := $(CROSSPATH_AARCH64)/aarch64-none-elf-gcc
 OBJDUMP_aarch64 := $(CROSSPATH_AARCH64)/aarch64-none-elf-objdump
-LIBGCC_aarch64 ?= $(shell $(CC_aarch64) -print-libgcc-file-name)
+LIBGCC_aarch64 ?= $(shell $(CC_aarch64) -print-libgcc-file-name 2>/dev/null)
 CFLAGS_aarch64 := -march=armv8-a+crc -mtune=cortex-a76
 
 CXX_arm32 := $(CROSSPATH)/arm-none-eabi-g++
-LIBM_arm32 ?= /Applications/ARM/arm-none-eabi/lib/arm/v5te/hard/libm.a
+LIBM_arm32 ?= $(firstword $(wildcard /usr/lib/arm-none-eabi/newlib/arm/v5te/hard/libm.a $(CROSSPATH)/../arm-none-eabi/lib/arm/v5te/hard/libm.a))
 CXX_aarch64 := $(CROSSPATH_AARCH64)/aarch64-none-elf-g++
-LIBM_aarch64 ?= $(shell $(CC_aarch64) -print-file-name=libm.a)
+LIBM_aarch64 ?= $(shell $(CC_aarch64) -print-file-name=libm.a 2>/dev/null)
 
 # -fstack-usage: a .su file per object with each function's stack frame, for `make stack`
 # (a unit gets 32 KB of stack on the device)
@@ -106,6 +108,7 @@ obj = $(BUILD)/$(1)/$(subst /,_,$(subst ../,,$(basename $(2)))).o
 # $(1) machine, $(2) source file
 define SOURCE_RULE
 $(call obj,$(1),$(2)): $(2) $(UNITS_DIR)/include/unit_abi.h
+	@test -x $(CC_$(1)) || { echo "no $(1) compiler at $(CC_$(1)): put it on the PATH or set $(if $(filter arm32,$(1)),CROSSPATH,CROSSPATH_AARCH64)= (the SDK's README.md)" >&2; exit 1; }
 	@mkdir -p $$(dir $$@)
 	$(if $(filter %.c,$(2)),$(CC_$(1)) $(CFLAGS_$(1)) $(CFLAGS),$(CXX_$(1)) $(CFLAGS_$(1)) $(CXXFLAGS)) -c -o $$@ $$<
 endef

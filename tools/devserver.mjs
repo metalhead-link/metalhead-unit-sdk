@@ -6,8 +6,8 @@
 //                            [--configui <dir>] [--sd <folder>] [--port 8090] [--host 127.0.0.1]
 //
 // Serves the page (wasm/dev/), unit-host.js and worklet.js, the unit (/unit.wasm), configui's
-// unit-ui.js and unit-frame.html for faceplates (--configui, or metalhead-firmware's
-// host/configui next to the unit's or the SDK's repository), and a folder as the SD card
+// unit-ui.js and unit-frame.html for faceplates (--configui, metalhead-firmware's host/configui
+// next to the unit's or the SDK's repository, else the copy in wasm/dev/configui), a folder as the SD card
 // (--sd, else $METALHEAD_SD_ROOT, else ~/Music/metalhead, as the DAW plugins). Watches --watch
 // for changed sources and faceplates, runs --make, and tells the page over /events: building,
 // built (it reloads the unit, keeping its values) or failed (with the compiler's output).
@@ -33,7 +33,7 @@ if (!opts.wasm) usage();
 const wasmFile = path.resolve(opts.wasm);
 const watchDir = path.resolve(opts.watch);
 const configui = [opts.configui, process.env.CONFIGUI_ROOT,
-	path.join(watchDir, '../metalhead-firmware/host/configui'), path.join(SDK, '../metalhead-firmware/host/configui')]
+	path.join(watchDir, '../metalhead-firmware/host/configui'), path.join(SDK, '../metalhead-firmware/host/configui'), path.join(SDK, 'wasm/dev/configui')]
 	.filter(Boolean).map((d) => path.resolve(d)).find((d) => fs.existsSync(path.join(d, 'unit-frame.html')));
 const sd = [opts.sd, process.env.METALHEAD_SD_ROOT, path.join(os.homedir(), 'Music/metalhead')]
 	.filter(Boolean).map((d) => path.resolve(d)).find((d) => fs.existsSync(d));
