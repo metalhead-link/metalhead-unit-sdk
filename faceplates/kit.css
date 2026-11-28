@@ -34,8 +34,10 @@ body { padding: 2px; }
 .mh-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(68px, 1fr)); gap: 6px 4px; align-items: start; }
 
 /* Knob */
-mh-knob { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; touch-action: none; user-select: none; -webkit-user-select: none; outline: none; cursor: ns-resize; }
-mh-knob svg { width: 100%; max-width: 76px; aspect-ratio: 1; display: block; overflow: visible; }
+/* A knob fills its grid cell, so on a touch screen only its dial takes a drag: a finger beside it
+   or on its label scrolls the page (kit.js ignores touches that don't start on the dial) */
+mh-knob { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; touch-action: pan-y; user-select: none; -webkit-user-select: none; outline: none; cursor: ns-resize; }
+mh-knob svg { width: 100%; max-width: 76px; aspect-ratio: 1; display: block; overflow: visible; touch-action: none; }
 mh-knob .track { fill: none; stroke: var(--led-off); stroke-width: 7; stroke-linecap: round; }
 mh-knob .arc { fill: none; stroke: var(--accent); stroke-width: 7; stroke-linecap: round; }
 mh-knob .cap { fill: url(#mh-cap); stroke: var(--edge); stroke-width: 1.5; }

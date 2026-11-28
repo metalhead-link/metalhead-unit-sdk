@@ -237,6 +237,7 @@
       this.addEventListener('pointerdown', (e) => {
         const p = param(this.param);
         if (!p || !mh.enabled || e.button > 0) return;
+        if (e.pointerType !== 'mouse' && !e.target.closest('svg')) return;   // beside the dial: a scroll
         e.preventDefault();
         this.focus({ preventScroll: true });
         this.setPointerCapture(e.pointerId);
