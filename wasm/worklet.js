@@ -41,7 +41,11 @@ class UnitProcessor extends AudioWorkletProcessor {
 			midiOut: (packet) => this.port.postMessage({ midi: packet }),
 		});
 		this.instance = this.unit.create(plugin);
-		for (const [name, value] of Object.entries(settings)) this.instance.set(name, value);
+		// A setting the plugin doesn't have (a host's own parameter, an older build's) is skipped and
+		// said, not fatal: one unknown name must not silence the unit
+		for (const [name, value] of Object.entries(settings)) {
+			try { this.instance.set(name, value); } catch (e) { this.port.postMessage({ log: `${plugin}: ${e.message}` }); }
+		}
 		this.port.onmessage = ({ data }) => {
 			try {
 				if (data.set !== undefined) this.instance.set(data.set, data.value);
