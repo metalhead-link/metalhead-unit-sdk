@@ -10,7 +10,8 @@ it reaches the unit only through the `metalhead` object described here.
 
 Start from the template's (`template/faceplates/Synth.html`, copied by `tools/newunit.py`), written
 against the **kit** in this SDK's `faceplates/` (knobs, switches, selectors, meters, canvas
-displays; below). metalhead-essentials has six more faceplates on the same kit to learn from.
+displays; below). metalhead-essentials has six more faceplates on the same kit to learn from, and
+`drums/faceplates/Drums.html` here is one of pads, built from the unit's trigger parameters.
 `make dev` (wasm/README.md) shows a faceplate on the unit itself, running in the browser.
 
 ## Where it comes from
@@ -97,8 +98,16 @@ metalhead.on('theme', (theme) => {})
 
 Assume anything from 320 to 1200 pixels wide. Media queries inside the frame see the frame's
 width, not the screen's, so they work like container queries. Use pointer events (they cover
-mouse, touch and pen), `touch-action: none` on controls you drag so the page doesn't scroll
-instead, and targets of 30 pixels or more. Double-tap is the touch equivalent of a double-click.
+mouse, touch and pen) and targets of 30 pixels or more. Double-tap is the touch equivalent of a
+double-click.
+
+A control a finger drags or hits (a knob's dial, a dot on a curve, a pad) keeps its touch by
+cancelling it, so the page doesn't scroll instead:
+`el.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false })`, and the same for
+`touchmove`. Everywhere else the page must scroll. Don't use `touch-action` in a faceplate: Safari
+applies it wrongly inside the faceplate's frame and the page stops scrolling altogether. The
+kit's knobs, the EQ's dots and the Drums pads (`drums/faceplates/Drums.html`) do it this way. Hits
+(a pad, a trigger) fire on `pointerdown`, not on release.
 
 ## The kit
 
