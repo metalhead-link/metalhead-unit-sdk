@@ -35,9 +35,11 @@ body { padding: 2px; }
 
 /* Knob */
 /* A knob fills its grid cell, so on a touch screen only its dial takes a drag: a finger beside it
-   or on its label scrolls the page (kit.js ignores touches that don't start on the dial) */
-mh-knob { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; touch-action: pan-y; user-select: none; -webkit-user-select: none; outline: none; cursor: ns-resize; }
-mh-knob svg { width: 100%; max-width: 76px; aspect-ratio: 1; display: block; overflow: visible; touch-action: none; }
+   or on its label scrolls the page. The dial keeps its touches by cancelling them (kit.js), not
+   with touch-action: Safari applies touch-action regions wrongly inside a faceplate's frame, so
+   nothing in a faceplate sets it (the page around the frame keeps double-tap zoom away). */
+mh-knob { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; user-select: none; -webkit-user-select: none; outline: none; cursor: ns-resize; }
+mh-knob svg { width: 100%; max-width: 76px; aspect-ratio: 1; display: block; overflow: visible; }
 mh-knob .track { fill: none; stroke: var(--led-off); stroke-width: 7; stroke-linecap: round; }
 mh-knob .arc { fill: none; stroke: var(--accent); stroke-width: 7; stroke-linecap: round; }
 mh-knob .cap { fill: url(#mh-cap); stroke: var(--edge); stroke-width: 1.5; }
@@ -58,7 +60,7 @@ mh-knob[accent="blue"], mh-switch[accent="blue"], mh-select[accent="blue"] { --a
 mh-switch, mh-select button {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 30px; padding: 4px 10px;
   border-radius: 4px; border: 1px solid var(--edge); background: linear-gradient(#34353a, #26272b); color: var(--ink);
-  font: 600 11px/1 var(--ui); letter-spacing: .04em; cursor: pointer; user-select: none; -webkit-user-select: none; touch-action: manipulation;
+  font: 600 11px/1 var(--ui); letter-spacing: .04em; cursor: pointer; user-select: none; -webkit-user-select: none;
   box-shadow: inset 0 1px 0 rgba(255,255,255,.08), 0 1px 1px rgba(0,0,0,.4);
 }
 mh-switch:active, mh-select button:active { background: linear-gradient(#26272b, #2e2f33); }
@@ -80,7 +82,7 @@ mh-meter[from="top"] > i { top: 0; bottom: auto; background: var(--coral); }
 .mh-meters { display: flex; gap: 3px; align-items: stretch; }
 
 /* Display: a canvas on a dark screen */
-.mh-display { position: relative; width: 100%; height: 150px; border-radius: 5px; background: #111214; border: 1px solid var(--edge); box-shadow: inset 0 1px 3px rgba(0,0,0,.7); overflow: hidden; touch-action: pan-y; }
+.mh-display { position: relative; width: 100%; height: 150px; border-radius: 5px; background: #111214; border: 1px solid var(--edge); box-shadow: inset 0 1px 3px rgba(0,0,0,.7); overflow: hidden; }
 .mh-display canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .mh-row { display: flex; gap: 8px; align-items: stretch; }
 .mh-row > .mh-display { flex: 1; min-width: 0; }

@@ -218,6 +218,11 @@
       this.setAttribute('tabindex', '0');
       this.setAttribute('role', 'slider');
       const svg = svgEl('svg', { viewBox: '0 0 100 100', 'aria-hidden': 'true' });
+      // A finger on the dial turns it and never scrolls the page: the dial cancels its own touches
+      // (kit.css says why not touch-action). Anywhere else the faceplate scrolls as usual.
+      const own = (e) => { if (e.cancelable) e.preventDefault(); };
+      svg.addEventListener('touchstart', own, { passive: false });
+      svg.addEventListener('touchmove', own, { passive: false });
       svg.append(svgEl('path', { class: 'track', d: arcPath(-ANGLE, ANGLE, 40) }));
       this.arc = svgEl('path', { class: 'arc', d: '' });
       svg.append(this.arc);

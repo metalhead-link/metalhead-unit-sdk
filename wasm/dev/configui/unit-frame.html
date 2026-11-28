@@ -9,7 +9,9 @@
 <title>faceplate</title>
 <!-- The frame is sized to the page, so it never scrolls: a scrollbar would change the width,
      the layout and the height it reports. -->
-<style>html { overflow: hidden; touch-action: manipulation; -webkit-touch-callout: none; }
+<style>html { overflow: hidden; -webkit-touch-callout: none; }
+/* no touch-action in here: Safari misapplies it inside this frame and stops the page scrolling;
+   the page around the frame keeps double-tap zoom away, and controls cancel their own touches */
 /* a faceplate is controls: drags don't select its text (its fields excepted) */
 body :not(input, textarea, select, [contenteditable]) { -webkit-user-select: none; user-select: none; } html, body { margin: 0; background: transparent; }</style>
 <script data-mh-bridge>
