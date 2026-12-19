@@ -101,6 +101,11 @@ width, not the screen's, so they work like container queries. Use pointer events
 mouse, touch and pen) and targets of 30 pixels or more. Double-tap is the touch equivalent of a
 double-click.
 
+On a computer configui also opens a faceplate in a window of its own (⤢), at a fixed width: 760
+pixels, or what the page asks for in its head, `<meta name="metalhead-width" content="1240">` (320
+to 1800). A browser too narrow for it shows the whole panel smaller. Lay out the big panel in a
+media query for that width; the same page still has to work in a narrow strip.
+
 A control a finger drags or hits (a knob's dial, a dot on a curve, a pad) keeps its touch by
 cancelling it, so the page doesn't scroll instead:
 `el.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false })`, and the same for

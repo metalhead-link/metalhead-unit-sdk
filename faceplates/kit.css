@@ -73,12 +73,15 @@ mh-select { display: flex; flex-wrap: wrap; gap: 4px; }
 mh-select button { flex: 1 1 auto; padding: 4px 8px; }
 mh-select button.on { color: #fff; }
 
-/* Meter: a bar of LEDs, vertical by default */
-mh-meter { display: block; position: relative; width: 10px; height: 96px; border-radius: 2px; background: #0d0d0f; overflow: hidden; box-shadow: inset 0 1px 2px rgba(0,0,0,.8); }
-mh-meter[orientation="horizontal"] { width: 100%; height: 8px; }
-mh-meter > i { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: linear-gradient(to top, var(--mint) 0 70%, var(--sunny) 70% 90%, var(--coral) 90%); }
-mh-meter[orientation="horizontal"] > i { top: 0; right: auto; height: auto; width: 0; background: linear-gradient(to right, var(--mint) 0 70%, var(--sunny) 70% 90%, var(--coral) 90%); }
-mh-meter[from="top"] > i { top: 0; bottom: auto; background: var(--coral); }
+/* Meter: a bar of LEDs, vertical by default, -60..+6 dB. The colours belong to the scale, not to
+   the bar: yellow from -12 dB, red from 0. The meter has them all; the bar is a hole in the dark
+   (its shadow) that shows them up to the level. */
+mh-meter { display: block; position: relative; width: 10px; height: 96px; border-radius: 2px; background: linear-gradient(to top, var(--mint) 0 72.7%, var(--sunny) 72.7% 90.9%, var(--coral) 90.9%); overflow: hidden; }
+mh-meter[orientation="horizontal"] { width: 100%; height: 8px; background: linear-gradient(to right, var(--mint) 0 72.7%, var(--sunny) 72.7% 90.9%, var(--coral) 90.9%); }
+mh-meter > i { position: absolute; left: 0; right: 0; bottom: 0; height: 0; box-shadow: 0 0 0 4000px #0d0d0f; }
+mh-meter[orientation="horizontal"] > i { top: 0; right: auto; height: auto; width: 0; }
+mh-meter[from="top"] { background: #0d0d0f; }
+mh-meter[from="top"] > i { top: 0; bottom: auto; background: var(--coral); box-shadow: none; }
 .mh-meters { display: flex; gap: 3px; align-items: stretch; }
 
 /* Display: a canvas on a dark screen */
