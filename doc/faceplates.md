@@ -89,7 +89,8 @@ without a device, and in configui from before it):
 
 ```js
 metalhead.files.available                       // true where the page offers them
-await metalhead.files.list()                    // [{ path: '808/01 Kick.wav', size, dir }], folders too
+await metalhead.files.list()                    // [{ path: '808/01 Kick.wav', size, dir }], folders too;
+                                                // its .drives: the USB sticks there ([1])
 await metalhead.files.put('808/01 Kick.wav', arrayBufferOrBlob, (fraction) => {})   // replaces it
 await metalhead.files.remove('808')             // a file, or a folder with its files
 await metalhead.files.rename('808', 'TR-808')   // a folder, or a file (into another folder too)
@@ -98,7 +99,9 @@ await metalhead.files.mkdir('Acoustic')
 
 Paths are `<name>` or `<folder>/<name>`, names of 1 to 63 letters, digits, spaces and
 `_-.,()&+'#!` (not starting or ending with a dot or a space); files written are `.wav` or
-`.txt`, up to 32 MB. configui checks each request, runs them one at a time, and the device
+`.txt`, up to 1 GB (32 MB through metalhead.link). On a Raspberry Pi a path may start with
+`1:` to `4:`: the same folder on that USB stick (`1:Strings/01 C2.wav`); nothing moves between
+drives. configui checks each request, runs them one at a time, and the device
 checks again (the firmware's samplefiles.h). After each change the firmware calls the plugin's
 `filesChanged` with the path, from the main loop: load what changed there and keep it short,
 the device waits meanwhile. Writing needs the USB console, the hotspot, or through

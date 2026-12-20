@@ -61,7 +61,7 @@ upload either the bundle or the separate files, not both (a plugin name can only
 | `doc/unit-abi-overview.pdf` | printable ABI overview; regenerate with `tools/abi_overview.py` (needs reportlab) |
 | `vumeter/` | example: level meters on a Launchpad Mini MK3 |
 | `drums/` | example: drum sampler playing WAV files from `/samples/drums` (built-in kit as fallback) |
-| `sampler/` | sixteen pads playing kits (folders of `/samples/sampler`), the kit a parameter; its faceplate uploads kits from the computer (`filesChanged`, `metalhead.files`) |
+| `sampler/` | sixteen pads playing up to 128 kits (folders of `/samples/sampler` on the SD card or USB sticks), the kit a parameter; sounds of any length, their first 200 ms in memory and the rest streamed (the Raspberry Pi; left out of the BBB build); its faceplate uploads kits from the computer (`filesChanged`, `metalhead.files`, streams) |
 | `yafr/` | example: plate-style reverb, mono in / stereo out (port of the old built-in YAFR plugin) |
 | `clipgrid/` | Ableton-style clip launcher on a Launchpad Mini MK3: 8 tracks × 7 clips, after-the-fact capture; reads the Launchpad through `midiIn` (config in `clipgrid/clipgrid.txt`) |
 | `stock/` | all four examples in one unit file |
@@ -118,6 +118,11 @@ gets exactly two things from the host:
   commands (its faceplate through `metalhead.files`, doc/faceplates.md). The firmware calls it
   from the main loop after each change; `sampler/` loads the changed kit and hands it to
   `process()` with one pointer.
+- Streams (`streamFileOpen`, `streamStart`, `streamRead`, `streamStop`, `streamFileClose`;
+  NULL on the BBB): a file played from its drive while `process()` plays it, read ahead by the
+  firmware without FatFs. Keep the start of a sound in memory and start its stream at once: the
+  stream has until the head runs out. `tools/unittest.c` reads streams straight from the `-r`
+  folder (`-u`: slowly, as a busy drive).
 - `UnitProcessHost`, passed to every `process()` call: transport (`play`/`stop`/`requestTempo`),
   `sendMIDIEvent`, the `UnitTimeInfo` for the block, and `midiIn`/`midiInCount`: the MIDI that
   `[midiroutes]` sends to the unit (`.Launchpad_Mini_MK3 grid`). Fields appended later are

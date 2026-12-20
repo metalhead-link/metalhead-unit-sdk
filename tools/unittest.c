@@ -7,10 +7,12 @@
  * and runs process() with parameter events: every settable parameter is set to its minimum,
  * maximum and default, and getParamValue() has to report each value back.
  *
- *   build/host/unittest [-r <sd card folder>] [-v] [-w <folder>] [-l <seconds>] [-s Plugin.param=value ...] [-n]
+ *   build/host/unittest [-r <sd card folder>] [-v] [-w <folder>] [-l <seconds>] [-s Plugin.param=value ...] [-n] [-u]
  *
- * -r maps the unit's file access (/samples/drums/...) to a folder on the Mac; without it the
- * unit sees no files. -v prints every parameter. -w renders a few seconds of each plugin at its
+ * -r maps the unit's file access (/samples/drums/...) to a folder on the Mac, USB sticks'
+ * ("1:/samples/...") to its usb1/ and so on; without it the unit sees no files. Streams
+ * (unit_abi.h) read the files as they are asked for; -u makes them slow, as a busy drive: no
+ * data for the first 20 reads, then now and then half. -v prints every parameter. -w renders a few seconds of each plugin at its
  * defaults, playing notes into midiIn and a plucked sawtooth into its inputs, to
  * <folder>/<plugin>.wav (outputs 1 and 2). -l sets how long (default 4 s, at most 16); -s sets a
  * parameter for the render (plain value; repeat it for more): the store's sound samples play
@@ -67,8 +69,16 @@ static void * hostAllocate(size_t size) {
     return posix_memalign(&p, 8, size) == 0 ? p : 0;
 }
 
+// "/samples/x" -> <root>/samples/x; a USB stick's "1:/samples/x" -> <root>/usb1/samples/x
 static int localPath(const char * path, char * local, size_t size) {
-    if (!root || !path || path[0] != '/') {
+    if (!root || !path) {
+        return 0;
+    }
+    if (path[0] >= '1' && path[0] <= '4' && path[1] == ':' && path[2] == '/') {
+        snprintf(local, size, "%s/usb%c%s", root, path[0], path + 2);
+        return 1;
+    }
+    if (path[0] != '/') {
         return 0;
     }
     snprintf(local, size, "%s%s", root, path);
@@ -124,6 +134,86 @@ static int32_t hostReadDirectory(const char * path, uint32_t index, UnitDirector
     return result;
 }
 
+// --- Streams (unit_abi.h): files read as they are asked for; with -u like a slow drive: nothing
+// for the first 20 reads of a stream (a head start of 20 blocks), then now and then only half
+
+#define STREAM_FILES 256
+#define STREAMS 16
+static struct { int used; char local[1024]; uint32_t size; } streamFiles[STREAM_FILES];
+static struct { int used; int file; uint32_t offset; uint32_t reads; } streamSlots[STREAMS];
+static int slowStreams;
+static uint32_t streamUnderruns;
+
+static int32_t hostStreamFileOpen(const char * path) {
+    char local[1024];
+    struct stat st;
+    if (!localPath(path, local, sizeof(local)) || stat(local, &st) != 0 || S_ISDIR(st.st_mode)) {
+        return -1;
+    }
+    for (int i = 0; i < STREAM_FILES; i++) {
+        if (!streamFiles[i].used) {
+            streamFiles[i].used = 1;
+            strcpy(streamFiles[i].local, local);
+            streamFiles[i].size = (uint32_t)st.st_size;
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void hostStreamFileClose(int32_t file) {
+    if (file >= 0 && file < STREAM_FILES) {
+        streamFiles[file].used = 0;
+    }
+}
+
+static int32_t hostStreamStart(int32_t file, uint32_t offset) {
+    if (file < 0 || file >= STREAM_FILES || !streamFiles[file].used || offset > streamFiles[file].size) {
+        return -1;
+    }
+    for (int i = 0; i < STREAMS; i++) {
+        if (!streamSlots[i].used) {
+            streamSlots[i].used = 1;
+            streamSlots[i].file = file;
+            streamSlots[i].offset = offset;
+            streamSlots[i].reads = 0;
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int32_t hostStreamRead(int32_t stream, void * buffer, uint32_t bytes) {
+    if (stream < 0 || stream >= STREAMS || !streamSlots[stream].used || !streamFiles[streamSlots[stream].file].used) {
+        return -1;
+    }
+    uint32_t reads = streamSlots[stream].reads++;
+    if (slowStreams && (reads < 20 || reads % 3 == 0)) {
+        if (reads < 20) {
+            streamUnderruns++;
+            return 0;
+        }
+        bytes = bytes / 2 + 1;          // (an odd count: a frame split between two reads)
+    }
+    FILE * f = fopen(streamFiles[streamSlots[stream].file].local, "rb");
+    if (!f) {
+        return -1;
+    }
+    size_t n = fseek(f, streamSlots[stream].offset, SEEK_SET) == 0 ? fread(buffer, 1, bytes, f) : 0;
+    fclose(f);
+    if (n == 0) {
+        return -1;                      // the end
+    }
+    streamSlots[stream].offset += (uint32_t)n;
+    return (int32_t)n;
+}
+
+static void hostStreamStop(int32_t stream) {
+    if (stream >= 0 && stream < STREAMS) {
+        streamSlots[stream].used = 0;
+    }
+}
+
 static const UnitHostApi hostApi = {
     .abiVersion = UNIT_ABI_VERSION,
     .size = sizeof(UnitHostApi),
@@ -133,6 +223,11 @@ static const UnitHostApi hostApi = {
     .readFile = hostReadFile,
     .readDirectory = hostReadDirectory,
     .processHostSize = sizeof(UnitProcessHost),
+    .streamFileOpen = hostStreamFileOpen,
+    .streamFileClose = hostStreamFileClose,
+    .streamStart = hostStreamStart,
+    .streamRead = hostStreamRead,
+    .streamStop = hostStreamStop,
 };
 
 static void play(void) {}
@@ -501,6 +596,8 @@ int main(int argc, char ** argv) {
             root = argv[++i];
         } else if (strcmp(argv[i], "-v") == 0) {
             verbose = 1;
+        } else if (strcmp(argv[i], "-u") == 0) {
+            slowStreams = 1;
         } else if (strcmp(argv[i], "-n") == 0) {
             renderOnly = 1;
         } else if (strcmp(argv[i], "-w") == 0 && i + 1 < argc) {
@@ -520,7 +617,7 @@ int main(int argc, char ** argv) {
             settings[settingCount].value = atof(eq + 1);
             settingCount++;
         } else {
-            fprintf(stderr, "usage: %s [-r <sd card folder>] [-v] [-w <folder>] [-l <seconds>] [-s Plugin.param=value ...] [-n]\n", argv[0]);
+            fprintf(stderr, "usage: %s [-r <sd card folder>] [-v] [-w <folder>] [-l <seconds>] [-s Plugin.param=value ...] [-n] [-u]\n", argv[0]);
             return 2;
         }
     }

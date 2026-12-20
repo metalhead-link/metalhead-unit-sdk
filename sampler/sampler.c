@@ -1,21 +1,29 @@
 /*
- * Sampler — sixteen pads playing kits of samples from the SD card, the kit chosen by a parameter.
+ * Sampler — sixteen pads playing kits of samples from the SD card or USB sticks, the kit chosen
+ * by a parameter, any sound any length (Raspberry Pi 4 and 5).
  *
- * Every folder in /samples/sampler is a kit, named after the folder, in name order. Its WAV
- * files are its pads: a file named with a pad number first ("01 Kick.wav", "16-crash.wav") goes
- * to that pad, the others fill the pads left over in name order. So a folder of samples copied
- * from a computer is a kit as it is, and the faceplate (faceplates/Sampler.html) uploads folders
- * and files from the computer, converted to 48 kHz WAV, and makes, renames and empties kits.
+ * Every folder in /samples/sampler is a kit, named after the folder; so is every folder in
+ * /samples/sampler on a USB stick ("1:/samples/sampler/..."). Kits are in that order: the SD
+ * card's by name, then the first stick's, and so on. A kit's WAV files are its pads: a file named
+ * with a pad number first ("01 Kick.wav", "16-crash.wav") goes to that pad, the others fill the
+ * pads left over in name order. So a folder of samples copied from a computer is a kit as it
+ * is, and the faceplate (faceplates/Sampler.html) uploads folders and files from the computer,
+ * converted to 48 kHz WAV, onto the card or a stick, and makes, renames and empties kits.
  *
  *   /samples/sampler/808/01 Kick.wav       -> kit 0 "808", pad1
- *   /samples/sampler/808/02 Snare.wav      -> kit 0 "808", pad2
  *   /samples/sampler/Acoustic/kick.wav     -> kit 1 "Acoustic", pad1 (the first by name)
+ *   1:/samples/sampler/Strings/01 C2.wav   -> kit 2 "Strings (USB 1)", pad1
  *
- * Parameters: pad1 .. pad16 (triggers; the value is the velocity), kit (0 .. 31, its text the
+ * Switching kits is instant, whatever their size: the first 200 ms of every sound of every kit
+ * is in memory, and a sound plays from there at once while the rest is streamed from its drive
+ * (unit_abi.h's streams), so sounds can be minutes long. Sounds of a second or less are in
+ * memory whole. Streamed are 48 kHz 16-bit PCM WAVs (what the faceplate uploads); other WAVs
+ * (8/24/32-bit, float, other rates) are resampled into memory whole, up to 20 seconds.
+ *
+ * Parameters: pad1 .. pad16 (triggers; the value is the velocity), kit (0 .. 127, its text the
  * kit's name, which a text sets too: `paramset sampler:kit 808`) and volume. The pads keep their
- * names whatever the kit, so one [midimap] serves every kit, and switching the kit with a
- * controller, a preset or MIDI is instant: every kit is in memory. Sounds still ringing go on
- * when the kit changes.
+ * names whatever the kit, so one [midimap] serves every kit; a controller's CC (0..127) picks the
+ * kit of that number. Sounds still ringing go on when the kit changes.
  *
  *   [units]
  *   smp Sampler
@@ -27,52 +35,64 @@
  *   .nanoKONTROL2:cc0 smp:volume
  *   [presets]
  *   verse smp:kit=0
- *   chorus smp:kit=4            (0..127 onto 0..31: kit 1)
+ *   chorus smp:kit=4
  *   [midiroutes]
  *   .MPD218 smp                 (notes 36..51 play pads 1..16, program change N picks kit N)
  *
- * WAV: PCM 8/16/24/32-bit or 32-bit float, mono or stereo, any sample rate (resampled to 48 kHz),
- * up to 20 seconds a sound and 32 kits, 96 MB of samples in all (16-bit). On firmware with
- * filesChanged (unit_abi.h) a change to the folder, from the faceplate, is loaded at once,
- * while the unit plays: a block of audio sees the old kits or the new, never half of them.
- * Elsewhere the samples are read when the unit loads (reboot after changing them). Without any
- * kit the unit plays a built-in synthesised one, as Drums does.
+ * Changes to the folders, from the faceplate or a stick coming and going, are loaded while the
+ * unit plays (filesChanged): a block of audio sees the old kits or the new, never half of them.
+ * Without any kit the unit plays a built-in synthesised one, as Drums does. Up to 16 sounds play
+ * at once (the oldest is cut); streams are shared by all units (16 or so), and a sound that
+ * finds none plays its first 200 ms and fades.
  *
- * Outputs 1 and 2 are left and right. Up to 16 sounds play at once (the oldest is cut).
+ * The Raspberry Pi only: the BeagleBone Black's firmware has no streams, and its build leaves
+ * the plugin out. Elsewhere (a computer's tests, the store's WebAssembly demo) sounds are loaded
+ * whole, up to 20 seconds.
  */
 #include <unit_abi.h>
 
 #define FOLDER              "/samples/sampler"
+#define VOLUMES             5               // the SD card, USB sticks 1..4
 #define SAMPLE_RATE         48000
 #define PADS                16
-#define MAX_KITS            32
-#define MAX_SECONDS         20
-#define MAX_MEMORY          (96u << 20)     // bytes of samples in all, the reusable ones included
+#define MAX_KITS            128
+#define MAX_SECONDS         20              // a sound loaded whole (not streamed), at most
+#define HEAD_FRAMES         (SAMPLE_RATE / 5)       // in memory of a streamed sound: 200 ms
+#define WHOLE_FRAMES        SAMPLE_RATE     // a sound this long or shorter is in memory whole
+#define FADE_FRAMES         (SAMPLE_RATE / 200)     // a head that has no stream fades out: 5 ms
+#define MAX_MEMORY          (128u << 20)    // bytes of samples in all, the reusable ones included
 #define MAX_INSTANCES       4
 #define MAX_VOICES          16
-#define MAX_SOUNDS          (MAX_KITS * PADS + 64)   // kits' sounds, and those let go of being reused
+#define MAX_SOUNDS          (MAX_KITS * PADS + 64)  // kits' sounds, and those let go of being reused
 #define PATH_LENGTH         192
 #define KIT_NAME_LENGTH     64
+#define SOUND_NAME_LENGTH   40
 #define FIRST_NOTE          36              // MIDI note of pad1 (GM kick, the usual pad controller layout)
 #define PI                  3.14159265F
 
-// A loaded sound: 16-bit samples at 48 kHz, interleaved when stereo. Never changed once a kit
-// set holds it; when no kit set does, it is retired, and its memory is reused once process()
-// has let go of it (Instance.seenSounds).
+// A sound: 16-bit samples at 48 kHz, interleaved when stereo; in memory whole, or its first
+// HEAD_FRAMES with the rest streamed from `file`. Never changed once a kit set holds it, but
+// for `file` (opened again when a kit is read again: process() reads it when a sound starts);
+// when no kit set holds it, it is retired, and its memory reused once process() has let go
+// of it (Instance.seenSounds).
 struct Sound {
     const int16_t * data;
-    uint32_t frames;
+    uint32_t frames;                    // in memory
+    uint32_t totalFrames;               // all of it; more than frames: the rest streams
+    uint32_t tailOffset;                // the file's byte where the streamed part starts
+    volatile int32_t file;              // the stream file id, -1 for none
     uint8_t channels;                   // 1 or 2
     uint8_t used;                       // in soundPool: 0 = free slot
     float gainLeft, gainRight;
     uint32_t capacity;                  // bytes at data
     uint32_t key;                       // what it was loaded from (fileKey), 0 = built in
     uint32_t retiredAt;                 // the generation that dropped it, 0 while a kit has it
-    char name[KIT_NAME_LENGTH];         // the file it came from, for the log
+    char name[SOUND_NAME_LENGTH];       // the file it came from, for the log
 };
 
 struct Kit {
-    char name[KIT_NAME_LENGTH];
+    char name[KIT_NAME_LENGTH];         // the folder's
+    uint8_t volume;                     // 0 the SD card, 1.. a USB stick
     struct Sound * pads[PADS];          // NULL: an empty pad
 };
 
@@ -84,9 +104,9 @@ struct KitSet {
 };
 
 static const UnitHostApi * api;
-static struct Sound soundPool[MAX_SOUNDS];
-static struct KitSet setBuffers[2];
-static struct KitSet * current;          // read by process() (__atomic loads), written last
+static int streams;                     // the firmware streams (and this isn't the BBB)
+static struct Sound * soundPool;        // MAX_SOUNDS, from the unit heap (the unit pool is small)
+static struct KitSet * current;         // read by process() (__atomic loads), written last
 static uint32_t generation = 1;
 static uint32_t memoryUsed;
 
@@ -135,6 +155,13 @@ static size_t stringLength(const char * s) {
         n++;
     }
     return n;
+}
+
+static void zero(void * p, size_t n) {
+    uint8_t * b = p;
+    for (size_t i = 0; i < n; i++) {
+        b[i] = 0;
+    }
 }
 
 // =============================================================================================
@@ -495,15 +522,21 @@ static int16_t toInt16(float x) {
 // Sound memory: allocations are never given back, so sounds no kit holds any more are reused
 // =============================================================================================
 
+struct Voice {
+    int active;
+    const struct Sound * sound;
+    uint32_t position;          // frames played
+    uint32_t end;               // where it ends: totalFrames, or frames if it got no stream
+    uint32_t age;               // trigger order, for stealing the oldest voice
+    float gain;
+    int32_t stream;             // -1: none
+    uint8_t carry[4];           // the stream's bytes of a frame not whole yet
+    uint8_t carried;
+};
+
 struct Instance {
     int active;
-    struct Voice {
-        int active;
-        const struct Sound * sound;
-        uint32_t position;
-        uint32_t age;               // trigger order, for stealing the oldest voice
-        float gain;
-    } voices[MAX_VOICES];
+    struct Voice voices[MAX_VOICES];
     uint32_t triggerCount;
     float volume;
     int32_t kit;
@@ -530,12 +563,17 @@ static uint32_t acked(int sounds) {
     return oldest;
 }
 
-// Retired sounds process() is done with become free slots, their memory kept for reuse.
+// Retired sounds process() is done with become free slots, their memory kept for reuse and
+// their files closed.
 static void reclaim(void) {
     uint32_t done = acked(1);
     for (int i = 0; i < MAX_SOUNDS; i++) {
         struct Sound * s = &soundPool[i];
         if (s->used && s->retiredAt && s->retiredAt <= done) {
+            if (s->file >= 0) {
+                api->streamFileClose(s->file);
+                s->file = -1;
+            }
             s->used = 0;
         }
     }
@@ -564,7 +602,7 @@ static struct Sound * newSound(uint32_t bytes) {
         if (!empty || memoryUsed + bytes > MAX_MEMORY) {
             return 0;
         }
-        void * data = api->allocate(bytes);
+        void * data = api->allocate(bytes ? bytes : 8);
         if (!data) {
             return 0;
         }
@@ -575,7 +613,7 @@ static struct Sound * newSound(uint32_t bytes) {
     }
     const int16_t * data = best->data;
     uint32_t capacity = best->capacity;
-    *best = (struct Sound) { .data = data, .capacity = capacity, .used = 1, .gainLeft = 1, .gainRight = 1 };
+    *best = (struct Sound) { .data = data, .capacity = capacity, .used = 1, .gainLeft = 1, .gainRight = 1, .file = -1 };
     return best;
 }
 
@@ -583,17 +621,12 @@ static struct Sound * newSound(uint32_t bytes) {
 // Loading a WAV file
 // =============================================================================================
 
-static struct Sound * loadWav(const char * path, int32_t fileSize, const char * name) {
-    struct Wav wav = {0};
-    const char * error = parseWav(path, fileSize, &wav);
-    if (error) {
-        api->log("Sampler: skipping %s: %s", path, error);
-        return 0;
-    }
-    int channels = wav.channels > 1 ? 2 : 1;
+// Whole, resampled to 48 kHz, up to MAX_SECONDS
+static struct Sound * loadWhole(const char * path, const struct Wav * wav) {
+    int channels = wav->channels > 1 ? 2 : 1;
     // Resample to 48 kHz by linear interpolation, stepping through the source in 32.32 fixed point.
-    uint64_t step = ((uint64_t)wav.sampleRate << 32) / SAMPLE_RATE;
-    uint64_t frames64 = (((uint64_t)(wav.frames - 1) << 32) / step) + 1;
+    uint64_t step = ((uint64_t)wav->sampleRate << 32) / SAMPLE_RATE;
+    uint64_t frames64 = (((uint64_t)(wav->frames - 1) << 32) / step) + 1;
     uint32_t frames = frames64 > (uint64_t)MAX_SECONDS * SAMPLE_RATE ? MAX_SECONDS * SAMPLE_RATE : (uint32_t)frames64;
     struct Sound * sound = newSound(frames * channels * sizeof(int16_t));
     if (!sound) {
@@ -601,7 +634,7 @@ static struct Sound * loadWav(const char * path, int32_t fileSize, const char * 
         return 0;
     }
     int16_t * data = (int16_t *)sound->data;
-    struct FrameReader reader = { .path = path, .wav = &wav };
+    struct FrameReader reader = { .path = path, .wav = wav };
     uint64_t position = 0;
     for (uint32_t i = 0; i < frames; i++, position += step) {
         uint32_t index = (uint32_t)(position >> 32);
@@ -622,26 +655,75 @@ static struct Sound * loadWav(const char * path, int32_t fileSize, const char * 
         }
     }
     // A few ms of fade at the end, as a sound cut at MAX_SECONDS would click
-    uint32_t fade = frames < SAMPLE_RATE / 200 ? frames : SAMPLE_RATE / 200;
     if (frames == MAX_SECONDS * SAMPLE_RATE) {
-        for (uint32_t i = 0; i < fade; i++) {
+        for (uint32_t i = 0; i < FADE_FRAMES; i++) {
             uint32_t f = frames - 1 - i;
             for (int c = 0; c < channels; c++) {
-                data[f * channels + c] = (int16_t)(data[f * channels + c] * (float)i / fade);
+                data[f * channels + c] = (int16_t)(data[f * channels + c] * (float)i / FADE_FRAMES);
             }
         }
+        api->log("Sampler: %s cut to %d s (not a 48 kHz 16-bit WAV, so not streamed)", path, MAX_SECONDS);
     }
-    sound->frames = frames;
+    sound->frames = sound->totalFrames = frames;
     sound->channels = channels;
-    copyString(sound->name, name, sizeof(sound->name));
     return sound;
 }
 
-// What a file is, to know it again in another kit set without reading it all: its name, its
-// size and its first bytes (FNV-1a). A kit renamed keeps its sounds; a file written anew is
-// loaded again (filesChanged names it).
-static uint32_t fileKey(const char * path, const char * name, int32_t size) {
+// Its head in memory and the rest streamed: a 48 kHz 16-bit PCM WAV of more than a second.
+// NULL when it can't be (the caller loads it whole then).
+static struct Sound * loadStreamed(const char * path, const struct Wav * wav) {
+    int32_t file = api->streamFileOpen(path);
+    if (file < 0) {
+        return 0;
+    }
+    uint32_t bytes = HEAD_FRAMES * wav->blockAlign;
+    struct Sound * sound = newSound(bytes);
+    if (!sound) {
+        api->streamFileClose(file);
+        api->log("Sampler: skipping %s: out of sample memory (%d MB in all)", path, (int)(MAX_MEMORY >> 20));
+        return 0;
+    }
+    if (api->readFile(path, wav->dataOffset, (void *)sound->data, bytes) != (int32_t)bytes) {
+        sound->used = 0;
+        api->streamFileClose(file);
+        return 0;
+    }
+    sound->frames = HEAD_FRAMES;
+    sound->totalFrames = wav->frames;
+    sound->channels = wav->channels;
+    sound->tailOffset = wav->dataOffset + bytes;
+    sound->file = file;
+    return sound;
+}
+
+static int streamable(const struct Wav * wav) {
+    return streams && wav->format == WAVE_FORMAT_PCM && wav->bitsPerSample == 16 && wav->sampleRate == SAMPLE_RATE &&
+           (wav->channels == 1 || wav->channels == 2) && wav->frames > WHOLE_FRAMES;
+}
+
+static struct Sound * loadSound(const char * path, int32_t fileSize, const char * name) {
+    struct Wav wav = {0};
+    const char * error = parseWav(path, fileSize, &wav);
+    if (error) {
+        api->log("Sampler: skipping %s: %s", path, error);
+        return 0;
+    }
+    struct Sound * sound = streamable(&wav) ? loadStreamed(path, &wav) : 0;
+    if (!sound) {
+        sound = loadWhole(path, &wav);
+    }
+    if (sound) {
+        copyString(sound->name, name, sizeof(sound->name));
+    }
+    return sound;
+}
+
+// What a file is, to know it again in another kit set without reading it all: its drive, its
+// name, its size and its first bytes (FNV-1a). A kit renamed keeps its sounds; a file written
+// anew is loaded again (filesChanged names it).
+static uint32_t fileKey(const char * path, int volume, const char * name, int32_t size) {
     uint32_t h = 2166136261u;
+    h = (h ^ (uint8_t)volume) * 16777619u;
     for (const char * c = name; *c; c++) {
         h = (h ^ (uint8_t)*c) * 16777619u;
     }
@@ -656,7 +738,7 @@ static uint32_t fileKey(const char * path, const char * name, int32_t size) {
 }
 
 // =============================================================================================
-// The built-in kit (no kits on the card)
+// The built-in kit (no kits anywhere)
 // =============================================================================================
 
 #define BUILTIN_KEY(k)      (0x5A000000u + (k))
@@ -677,7 +759,7 @@ static struct Sound * builtinSound(int k, const struct KitSet * old) {
         return 0;
     }
     renderSound(k, (int16_t *)s->data, frames);
-    s->frames = frames;
+    s->frames = s->totalFrames = frames;
     s->channels = 1;
     s->key = BUILTIN_KEY(k);
     s->gainLeft = kitInfo[k].level * kitInfo[k].panLeft;
@@ -688,7 +770,7 @@ static struct Sound * builtinSound(int k, const struct KitSet * old) {
 
 static void builtinKit(struct KitSet * set, const struct KitSet * old) {
     struct Kit * kit = &set->kits[0];
-    *kit = (struct Kit) {0};
+    zero(kit, sizeof(*kit));
     copyString(kit->name, "Built-in", sizeof(kit->name));
     for (int k = 0; k < NUM_KIT_SOUNDS && k < PADS; k++) {
         kit->pads[k] = builtinSound(k, old);
@@ -697,12 +779,25 @@ static void builtinKit(struct KitSet * set, const struct KitSet * old) {
 }
 
 // =============================================================================================
-// Scanning the folder into a new kit set
+// Reading the folders into a new kit set
 // =============================================================================================
 
 static int isWav(const char * name) {
     size_t n = stringLength(name);
     return n > 4 && name[n - 4] == '.' && lowerCase(name[n - 3]) == 'w' && lowerCase(name[n - 2]) == 'a' && lowerCase(name[n - 1]) == 'v';
+}
+
+// "/samples/sampler", or "1:/samples/sampler" for stick 1
+static void rootOf(int volume, char * out, size_t size) {
+    size_t n = 0;
+    if (volume) {
+        out[n++] = '0' + volume;
+        out[n++] = ':';
+    }
+    for (const char * s = FOLDER; *s && n + 1 < size; s++) {
+        out[n++] = *s;
+    }
+    out[n] = 0;
 }
 
 static void joinPath(char * out, size_t size, const char * a, const char * b, const char * c) {
@@ -756,17 +851,14 @@ static void sortNames(char (*names)[KIT_NAME_LENGTH], int32_t * sizes, int count
     }
 }
 
-// A sound the current kit set has for this file, so it isn't read again
-static struct Sound * known(const struct KitSet * old, uint32_t key) {
-    if (!old) {
-        return 0;
-    }
-    for (int i = 0; i < old->count; i++) {
-        for (int p = 0; p < PADS; p++) {
-            struct Sound * s = old->kits[i].pads[p];
-            if (s && s->key == key) {
-                return s;
-            }
+// A sound already loaded from this file, so it isn't read again: one a kit has, or one let go
+// of and not reused yet (a kit renamed is gone, then back under its new name, in two changes)
+static struct Sound * known(uint32_t key) {
+    for (int i = 0; i < MAX_SOUNDS; i++) {
+        struct Sound * s = &soundPool[i];
+        if (s->used && s->key == key) {
+            __atomic_store_n(&s->retiredAt, 0, __ATOMIC_RELAXED);
+            return s;
         }
     }
     return 0;
@@ -778,8 +870,9 @@ static char fileNames[MAX_FILES_IN_KIT][KIT_NAME_LENGTH];
 static int32_t fileSizes[MAX_FILES_IN_KIT];
 
 static void scanKit(struct Kit * kit, const struct KitSet * old, const char * changed) {
-    char folder[PATH_LENGTH];
-    joinPath(folder, sizeof(folder), FOLDER, kit->name, 0);
+    char root[32], folder[PATH_LENGTH];
+    rootOf(kit->volume, root, sizeof(root));
+    joinPath(folder, sizeof(folder), root, kit->name, 0);
     int count = 0;
     UnitDirectoryEntry entry;
     for (uint32_t i = 0; api->readDirectory(folder, i, &entry) == 1; i++) {
@@ -823,10 +916,17 @@ static void scanKit(struct Kit * kit, const struct KitSet * old, const char * ch
             continue;
         }
         char path[PATH_LENGTH];
-        joinPath(path, sizeof(path), FOLDER, kit->name, fileNames[f]);
-        uint32_t key = fileKey(path, fileNames[f], fileSizes[f]);
-        struct Sound * s = changed && stringsEqual(changed, path) ? 0 : known(old, key);
-        if (!s && (s = loadWav(path, fileSizes[f], fileNames[f]))) {
+        joinPath(path, sizeof(path), root, kit->name, fileNames[f]);
+        uint32_t key = fileKey(path, kit->volume, fileNames[f], fileSizes[f]);
+        struct Sound * s = changed && stringsEqual(changed, path) ? 0 : known(key);
+        if (s && s->file >= 0) {
+            // The same sound, perhaps at another path (a kit renamed): its stream file again,
+            // as the old one may be closed (the firmware closes what it changes)
+            int32_t again = api->streamFileOpen(path);
+            int32_t before = s->file;
+            __atomic_store_n(&s->file, again, __ATOMIC_RELEASE);
+            api->streamFileClose(before);
+        } else if (!s && (s = loadSound(path, fileSizes[f], fileNames[f]))) {
             s->key = key;
         }
         kit->pads[padOf[f] - 1] = s;
@@ -847,7 +947,7 @@ static int stillHeld(const struct KitSet * set, const struct Sound * s) {
 // Kit sets to fill: two, and more when process() is slow to let go of them. replacedAt: the
 // generation that took a set's place, 0 for one never played.
 #define SETS 6
-static struct KitSet * sets[SETS] = { &setBuffers[0], &setBuffers[1] };
+static struct KitSet * sets[SETS];
 static uint32_t replacedAt[SETS];
 
 // One process() no longer reads (every instance has played a newer one since), else a new one
@@ -875,8 +975,38 @@ static void replaced(const struct KitSet * set) {
     }
 }
 
-// Reads the folder again and hands process() the result. `changed`: a file written anew, to be
-// read even if it looks like one already loaded.
+// What a change names: the drive, and the kit ("" for the drive's whole folder). 0 when it
+// isn't this plugin's folder at all (read everything again).
+static int changeOf(const char * path, int * volume, char * kit) {
+    *volume = 0;
+    kit[0] = 0;
+    if (path[0] >= '1' && path[0] < '0' + VOLUMES && path[1] == ':') {
+        *volume = path[0] - '0';
+        path += 2;
+    }
+    const char * f = FOLDER;
+    while (*f && *path == *f) {
+        path++;
+        f++;
+    }
+    if (*f || (*path && *path != '/')) {
+        return 0;
+    }
+    if (*path == '/') {
+        path++;
+    }
+    size_t n = 0;
+    while (path[n] && path[n] != '/' && n + 1 < KIT_NAME_LENGTH) {
+        kit[n] = path[n];
+        n++;
+    }
+    kit[n] = 0;
+    return 1;
+}
+
+// Reads the folders again and hands process() the result. `changed`: what changed, so only
+// that kit (or that drive's kits) is read again (main loop time: the watchdog wants it back in
+// seconds), and a file written anew is read even if it looks like one already loaded.
 static void scan(const char * changed) {
     struct KitSet * old = current;
     struct KitSet * set = freeSet();
@@ -884,11 +1014,21 @@ static void scan(const char * changed) {
         api->log("Sampler: busy, the change is loaded with the next one");
         return;
     }
-    *set = (struct KitSet) { .generation = generation + 1 };
+    zero(set, sizeof(*set));
+    set->generation = generation + 1;
+    int changedVolume = -1;
+    char changedKit[KIT_NAME_LENGTH] = "";
+    int whole = !changed || !old || !changeOf(changed, &changedVolume, changedKit);
     int count = 0;
-    UnitDirectoryEntry entry;
-    if (UNIT_HOST_HAS(api, readDirectory)) {
-        for (uint32_t i = 0; api->readDirectory(FOLDER, i, &entry) == 1; i++) {
+    for (int volume = 0; volume < VOLUMES && UNIT_HOST_HAS(api, readDirectory); volume++) {
+        if (volume > 0 && !streams) {
+            break;                      // sticks: the Pi's
+        }
+        char root[32];
+        rootOf(volume, root, sizeof(root));
+        int first = count;
+        UnitDirectoryEntry entry;
+        for (uint32_t i = 0; api->readDirectory(root, i, &entry) == 1; i++) {
             if (entry.name[0] == '.' || !entry.isDirectory) {
                 continue;
             }
@@ -898,47 +1038,29 @@ static void scan(const char * changed) {
             }
             copyString(kitNames[count++], entry.name, KIT_NAME_LENGTH);
         }
-    }
-    sortNames(kitNames, 0, count);
-    // Only the kit that changed is read again (main loop time: the watchdog wants it back in
-    // seconds): "/samples/sampler/<kit>/<file>" or "/samples/sampler/<kit>". The others are
-    // the old set's, unless the whole folder changed.
-    char changedKit[KIT_NAME_LENGTH] = "";
-    size_t prefix = stringLength(FOLDER "/");
-    int whole = !changed || !old;
-    if (!whole) {
-        const char * c = changed;
-        const char * f = FOLDER "/";
-        while (*f && *c == *f) {
-            c++;
-            f++;
-        }
-        size_t n = 0;
-        while (!*f && c[n] && c[n] != '/' && n + 1 < sizeof(changedKit)) {
-            changedKit[n] = c[n];
-            n++;
-        }
-        changedKit[n] = 0;
-        whole = *f || n == 0 || stringLength(changed) < prefix;
-    }
-    for (int k = 0; k < count; k++) {
-        struct Kit * kit = &set->kits[k];
-        copyString(kit->name, kitNames[k], KIT_NAME_LENGTH);
-        const struct Kit * same = 0;
-        for (int i = 0; !whole && i < old->count && !same; i++) {
-            if (stringsEqual(old->kits[i].name, kit->name) && !stringsEqual(kit->name, changedKit)) {
-                same = &old->kits[i];
+        sortNames(kitNames + first, 0, count - first);
+        for (int k = first; k < count; k++) {
+            struct Kit * kit = &set->kits[k];
+            copyString(kit->name, kitNames[k], KIT_NAME_LENGTH);
+            kit->volume = (uint8_t)volume;
+            // The old set's kit, unless it is the one that changed
+            const struct Kit * same = 0;
+            int mine = volume == changedVolume && (!changedKit[0] || stringsEqual(kit->name, changedKit));
+            for (int i = 0; !whole && !mine && i < old->count && !same; i++) {
+                if (old->kits[i].volume == volume && stringsEqual(old->kits[i].name, kit->name)) {
+                    same = &old->kits[i];
+                }
             }
-        }
-        if (same) {
-            *kit = *same;
-        } else {
-            scanKit(kit, old, changed);
-            int pads = 0;
-            for (int p = 0; p < PADS; p++) {
-                pads += kit->pads[p] != 0;
+            if (same) {
+                *kit = *same;
+            } else {
+                scanKit(kit, old, changed);
+                int pads = 0;
+                for (int p = 0; p < PADS; p++) {
+                    pads += kit->pads[p] != 0;
+                }
+                api->log("Sampler: kit %d %s%s, %d pads", k, kit->name, volume ? " (USB)" : "", pads);
             }
-            api->log("Sampler: kit %d %s, %d pads", k, kit->name, pads);
         }
     }
     set->count = count;
@@ -967,6 +1089,14 @@ static void scan(const char * changed) {
 // Playback
 // =============================================================================================
 
+static void endVoice(struct Voice * voice) {
+    if (voice->stream >= 0) {
+        api->streamStop(voice->stream);
+        voice->stream = -1;
+    }
+    voice->active = 0;
+}
+
 static void trigger(struct Instance * inst, const struct KitSet * set, int pad, uint8_t velocity) {
     if (velocity == 0 || inst->kit >= set->count) {
         return;             // note-on with velocity 0 is a note-off
@@ -989,13 +1119,22 @@ static void trigger(struct Instance * inst, const struct KitSet * set, int pad, 
                 target = &inst->voices[v];
             }
         }
+        endVoice(target);
+    }
+    // The rest from its drive, starting now: the head plays meanwhile
+    int32_t stream = -1;
+    int32_t file = __atomic_load_n(&sound->file, __ATOMIC_ACQUIRE);
+    if (sound->totalFrames > sound->frames && file >= 0) {
+        stream = api->streamStart(file, sound->tailOffset);
     }
     float v = velocity / 127.0F;
     *target = (struct Voice) {
         .active = 1,
         .sound = sound,
+        .end = stream >= 0 ? sound->totalFrames : sound->frames,
         .age = ++inst->triggerCount,
         .gain = v * (0.5F + 0.5F * v),
+        .stream = stream,
     };
 }
 
@@ -1006,6 +1145,69 @@ static void trigger(struct Instance * inst, const struct KitSet * set, int pad, 
 static void setKit(struct Instance * inst, double value) {
     int k = (int)(value + 0.5);
     inst->kit = k < 0 ? 0 : k >= MAX_KITS ? MAX_KITS - 1 : k;
+}
+
+#define STREAM_STEP 128     // frames read from a stream at a time
+
+// Frames [from, from + n) of the voice's sound into the outputs at `at`: from memory, or the
+// stream. Returns the frames played (fewer: the stream ran dry, or ended).
+static uint32_t render(struct Voice * voice, float * left, float * right, size_t at, uint32_t n, float gainLeft, float gainRight) {
+    const struct Sound * sound = voice->sound;
+    int stereo = sound->channels == 2;
+    if (voice->position < sound->frames) {
+        // From memory; a head whose stream didn't start fades out at its end
+        const int16_t * data = sound->data;
+        uint32_t fadeFrom = voice->end < sound->totalFrames && voice->end > FADE_FRAMES ? voice->end - FADE_FRAMES : voice->end;
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t p = voice->position + i;
+            float l = stereo ? data[2 * p] : data[p];
+            float r = stereo ? data[2 * p + 1] : l;
+            if (p >= fadeFrom) {
+                float f = (float)(voice->end - p) / FADE_FRAMES;
+                l *= f;
+                r *= f;
+            }
+            left[at + i] += l * gainLeft;
+            right[at + i] += r * gainRight;
+        }
+        voice->position += n;
+        return n;
+    }
+    // From the stream: whole frames, a frame's bytes split between two reads carried over
+    uint32_t frameBytes = stereo ? 4 : 2;
+    uint8_t bytes[STREAM_STEP * 4] __attribute__((aligned(4)));
+    uint32_t done = 0;
+    while (done < n) {
+        uint32_t want = n - done < STREAM_STEP ? n - done : STREAM_STEP;
+        uint32_t have = voice->carried;
+        for (uint32_t i = 0; i < have; i++) {
+            bytes[i] = voice->carry[i];
+        }
+        int32_t got = api->streamRead(voice->stream, bytes + have, want * frameBytes - have);
+        if (got < 0) {
+            voice->end = voice->position;           // ended, or its file closed
+            return done;
+        }
+        have += (uint32_t)got;
+        uint32_t frames = have / frameBytes;
+        voice->carried = (uint8_t)(have - frames * frameBytes);
+        for (uint32_t i = 0; i < voice->carried; i++) {
+            voice->carry[i] = bytes[frames * frameBytes + i];
+        }
+        const int16_t * data = (const int16_t *)bytes;
+        for (uint32_t i = 0; i < frames; i++) {
+            float l = stereo ? data[2 * i] : data[i];
+            float r = stereo ? data[2 * i + 1] : l;
+            left[at + done + i] += l * gainLeft;
+            right[at + done + i] += r * gainRight;
+        }
+        done += frames;
+        voice->position += frames;
+        if (frames < want) {
+            break;                                  // ran dry: the rest comes late
+        }
+    }
+    return done;
 }
 
 static void process(void * instance, UnitProcessHost * host,
@@ -1049,22 +1251,26 @@ static void process(void * instance, UnitProcessHost * host,
             continue;
         }
         const struct Sound * sound = voice->sound;
-        const int16_t * data = sound->data;
-        int stereo = sound->channels == 2;
         float gainLeft = voice->gain * sound->gainLeft * toFloat;
         float gainRight = voice->gain * sound->gainRight * toFloat;
-        for (size_t i = 0; i < frameCount; i++) {
-            if (voice->position >= sound->frames) {
-                voice->active = 0;
-                break;
+        size_t at = 0;
+        while (at < frameCount && voice->position < voice->end) {
+            uint32_t n = (uint32_t)(frameCount - at);
+            if (voice->position < sound->frames && voice->position + n > sound->frames) {
+                n = sound->frames - voice->position;        // the head's end, then the stream
             }
-            uint32_t p = voice->position++;
-            float l = stereo ? data[2 * p] : data[p];
-            float r = stereo ? data[2 * p + 1] : l;
-            left[i] += l * gainLeft;
-            right[i] += r * gainRight;
+            if (voice->position + n > voice->end) {
+                n = voice->end - voice->position;
+            }
+            uint32_t played = render(voice, left, right, at, n, gainLeft, gainRight);
+            at += played;
+            if (played < n) {
+                break;                                      // the stream ran dry, or ended
+            }
         }
-        if (voice->active && __atomic_load_n(&sound->retiredAt, __ATOMIC_RELAXED)) {
+        if (voice->position >= voice->end) {
+            endVoice(voice);
+        } else if (__atomic_load_n(&sound->retiredAt, __ATOMIC_RELAXED)) {
             playingRetired = 1;     // its memory stays until it has rung out
         }
     }
@@ -1082,6 +1288,9 @@ static void * createInstance(void) {
     for (int i = 0; i < MAX_INSTANCES; i++) {
         if (!instances[i].active) {
             instances[i] = (struct Instance) { .volume = 0.8F, .seenSet = generation, .seenSounds = generation };
+            for (int v = 0; v < MAX_VOICES; v++) {
+                instances[i].voices[v].stream = -1;
+            }
             __atomic_store_n(&instances[i].active, 1, __ATOMIC_RELEASE);
             return &instances[i];
         }
@@ -1091,7 +1300,13 @@ static void * createInstance(void) {
 }
 
 static void releaseInstance(void * instance) {
-    __atomic_store_n(&((struct Instance *)instance)->active, 0, __ATOMIC_RELEASE);
+    struct Instance * inst = instance;
+    __atomic_store_n(&inst->active, 0, __ATOMIC_RELEASE);
+    for (int v = 0; v < MAX_VOICES; v++) {
+        if (inst->voices[v].active) {
+            endVoice(&inst->voices[v]);
+        }
+    }
 }
 
 static uint32_t getNumInputs(void) { return 0; }
@@ -1154,6 +1369,19 @@ static int getParamValue(void * instance, uint32_t id, double * value) {
     return 1;
 }
 
+// A kit's name as shown: "808", "Strings (USB 1)"
+static void kitText(const struct Kit * kit, char * text, uint32_t size) {
+    copyString(text, kit->name, size);
+    if (kit->volume) {
+        size_t n = stringLength(text);
+        const char * suffix = " (USB 0)";
+        for (size_t i = 0; suffix[i] && n + 1 < size; i++) {
+            text[n++] = suffix[i] == '0' ? (char)('0' + kit->volume) : suffix[i];
+        }
+        text[n] = 0;
+    }
+}
+
 // The kit's name ("808"), "-" for a number with no kit; volume in %
 static int paramValueToText(uint32_t id, double value, char * text, uint32_t size) {
     if (size < 8) {
@@ -1162,7 +1390,11 @@ static int paramValueToText(uint32_t id, double value, char * text, uint32_t siz
     if (id == PARAM_KIT) {
         const struct KitSet * set = current;
         int k = (int)(value + 0.5);
-        copyString(text, set && k >= 0 && k < set->count ? set->kits[k].name : "-", size);
+        if (set && k >= 0 && k < set->count) {
+            kitText(&set->kits[k], text, size);
+        } else {
+            copyString(text, "-", size);
+        }
         return 1;
     }
     if (id == PARAM_VOLUME) {
@@ -1179,11 +1411,20 @@ static int paramValueToText(uint32_t id, double value, char * text, uint32_t siz
     return 0;
 }
 
-// A kit by its name (any case); numbers are the firmware's to parse
+// A kit by its name (any case; "Strings (USB 1)" too, else the first of that name); numbers
+// are the firmware's to parse
 static int paramTextToValue(uint32_t id, const char * text, double * value) {
     const struct KitSet * set = current;
     if (id != PARAM_KIT || !set) {
         return 0;
+    }
+    char shown[KIT_NAME_LENGTH + 12];
+    for (int k = 0; k < set->count; k++) {
+        kitText(&set->kits[k], shown, sizeof(shown));
+        if (namesEqual(text, shown)) {
+            *value = k;
+            return 1;
+        }
     }
     for (int k = 0; k < set->count; k++) {
         if (namesEqual(text, set->kits[k].name)) {
@@ -1203,8 +1444,8 @@ static const UnitPlugin plugin = {
     .size = sizeof(UnitPlugin),
     .name = "Sampler",
     .vendor = "metalhead",
-    .version = "1.0",
-    .description = "Sixteen pads playing kits of samples from /samples/sampler",
+    .version = "2.0",
+    .description = "Sixteen pads playing kits of samples of any length from the SD card or USB sticks",
     .createInstance = createInstance,
     .releaseInstance = releaseInstance,
     .getNumInputs = getNumInputs,
@@ -1220,9 +1461,29 @@ static const UnitPlugin plugin = {
 
 const UnitPlugin * sampler_plugin(const UnitHostApi * hostApi) {
     api = hostApi;
+#if defined(__arm__)
+    // The BeagleBone Black: no streams in its firmware, and memory for a few kits only
+    api->log("Sampler: for the Raspberry Pi; left out here");
+    return 0;
+#else
+    streams = UNIT_HOST_HAS(api, streamStop) && api->streamFileOpen && api->streamFileClose && api->streamStart &&
+              api->streamRead && api->streamStop;
+    if (!streams) {
+        api->log("Sampler: this firmware streams no files: sounds are loaded whole, up to %d s", MAX_SECONDS);
+    }
+    soundPool = api->allocate(sizeof(struct Sound) * MAX_SOUNDS);
+    if (!soundPool) {
+        api->log("Sampler: no memory");
+        return 0;
+    }
+    zero(soundPool, sizeof(struct Sound) * MAX_SOUNDS);
+    for (int i = 0; i < MAX_SOUNDS; i++) {
+        soundPool[i].file = -1;
+    }
     if (!UNIT_HOST_HAS(api, readDirectory)) {
         api->log("Sampler: this firmware has no file access for units; playing the built-in kit");
     }
     scan(0);
     return &plugin;
+#endif
 }
