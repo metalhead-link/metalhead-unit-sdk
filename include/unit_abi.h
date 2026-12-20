@@ -256,6 +256,32 @@ typedef struct UnitHostApi {
     // sizeof(UnitProcessHost) in the firmware: fields of UnitProcessHost beyond it are absent.
     uint32_t processHostSize;
 
+    // --- Streams: a file played from its drive while process() plays it, without loading it.
+    // NULL where the firmware can't (the BeagleBone Black, firmware from before 2026-12-21):
+    // check UNIT_HOST_HAS and the pointer. A stream reads ahead (about a second) from where it
+    // starts, so give it a head start: keep the file's first part in memory and start the
+    // stream past it, at once when the sound starts (USB sticks fill it in about 5 ms, the SD
+    // card within a pass of the main loop, normally milliseconds).
+    //
+    // From unit_entry(), createInstance() or filesChanged() (the main loop): a file to stream,
+    // its place on the drive looked up once. "/samples/..." on the SD card, "1:/samples/..." on
+    // the first USB stick (2:, 3:, 4:). Returns a file id >= 0, or < 0 (no such file, or too
+    // fragmented: more than 64 pieces). The file must not change while it is open: the
+    // firmware's smp commands close it themselves first (its streams then end), and a stick
+    // that goes away ends its files. streamFileClose: the same, from the unit.
+    int32_t (*streamFileOpen)(const char * path);
+    void (*streamFileClose)(int32_t file);
+    // From process(): a stream of the file from byte `offset`: a stream id >= 0, or < 0 when
+    // all are in use (16 or so, for all units together) or the file is gone.
+    int32_t (*streamStart)(int32_t file, uint32_t offset);
+    // From process(): up to `bytes` of the stream, in order, into `buffer` (unit memory).
+    // Returns how many: fewer than asked while the drive hasn't caught up (an underrun: what is
+    // missing comes in a later call), 0 if none is there yet, -1 once it has ended (the file's
+    // end reached and read, its file closed, a read failed).
+    int32_t (*streamRead)(int32_t stream, void * buffer, uint32_t bytes);
+    // From process(): done with it (also after -1)
+    void (*streamStop)(int32_t stream);
+
     // Services appended later go here: check UNIT_HOST_HAS(api, field) before use.
 } UnitHostApi;
 
