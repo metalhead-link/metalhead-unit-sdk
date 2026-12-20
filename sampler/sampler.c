@@ -1464,6 +1464,7 @@ const UnitPlugin * sampler_plugin(const UnitHostApi * hostApi) {
 #if defined(__arm__)
     // The BeagleBone Black: no streams in its firmware, and memory for a few kits only
     api->log("Sampler: for the Raspberry Pi; left out here");
+    (void)plugin;
     return 0;
 #else
     streams = UNIT_HOST_HAS(api, streamStop) && api->streamFileOpen && api->streamFileClose && api->streamStart &&
