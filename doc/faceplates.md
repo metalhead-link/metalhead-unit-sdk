@@ -80,6 +80,33 @@ metalhead.on('meters', ({ inputs, outputs }) => {})            // dBFS per chann
 metalhead.on('theme', (theme) => {})
 ```
 
+### Files: the plugin's own folder
+
+A plugin with `filesChanged` (unit_abi.h) has a folder on the card, `/samples/<name in lower
+case>`, and its faceplate reaches it, and nothing else on the card, through `metalhead.files`
+where configui is connected to the device (`available` is false in the store's demo, in a setup
+without a device, and in configui from before it):
+
+```js
+metalhead.files.available                       // true where the page offers them
+await metalhead.files.list()                    // [{ path: '808/01 Kick.wav', size, dir }], folders too
+await metalhead.files.put('808/01 Kick.wav', arrayBufferOrBlob, (fraction) => {})   // replaces it
+await metalhead.files.remove('808')             // a file, or a folder with its files
+await metalhead.files.rename('808', 'TR-808')   // a folder, or a file (into another folder too)
+await metalhead.files.mkdir('Acoustic')
+```
+
+Paths are `<name>` or `<folder>/<name>`, names of 1 to 63 letters, digits, spaces and
+`_-.,()&+'#!` (not starting or ending with a dot or a space); files written are `.wav` or
+`.txt`, up to 32 MB. configui checks each request, runs them one at a time, and the device
+checks again (the firmware's samplefiles.h). After each change the firmware calls the plugin's
+`filesChanged` with the path, from the main loop: load what changed there and keep it short,
+the device waits meanwhile. Writing needs the USB console, the hotspot, or through
+metalhead.link a device that allows the full remote console; listing works everywhere.
+Faceplates can read files the browser gives them (`<input type="file">`, `webkitdirectory`,
+drag and drop) and decode audio with an `OfflineAudioContext`: `sampler/faceplates/Sampler.html`
+turns folders of AIFF, MP3 or WAV into 48 kHz 16-bit WAV kits that way.
+
 - **Values** are plain, in each parameter's own unit, as in `UnitParamInfo` (a frequency in Hz,
   a time in ms). The text of a value is the unit's own (`paramValueToText`): show it when you can.
 - **Touch** brackets a gesture (a knob being turned, a dot dragged). While it lasts, values read

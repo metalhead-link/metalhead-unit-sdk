@@ -61,6 +61,7 @@ upload either the bundle or the separate files, not both (a plugin name can only
 | `doc/unit-abi-overview.pdf` | printable ABI overview; regenerate with `tools/abi_overview.py` (needs reportlab) |
 | `vumeter/` | example: level meters on a Launchpad Mini MK3 |
 | `drums/` | example: drum sampler playing WAV files from `/samples/drums` (built-in kit as fallback) |
+| `sampler/` | sixteen pads playing kits (folders of `/samples/sampler`), the kit a parameter; its faceplate uploads kits from the computer (`filesChanged`, `metalhead.files`) |
 | `yafr/` | example: plate-style reverb, mono in / stereo out (port of the old built-in YAFR plugin) |
 | `clipgrid/` | Ableton-style clip launcher on a Launchpad Mini MK3: 8 tracks × 7 clips, after-the-fact capture; reads the Launchpad through `midiIn` (config in `clipgrid/clipgrid.txt`) |
 | `stock/` | all four examples in one unit file |
@@ -109,8 +110,14 @@ gets exactly two things from the host:
   `allocate()` (memory for the rest of the unit's life, from a heap shared by all units: 256 MB on the Pis, 192 MB on the BBB, 64 MB on older firmware) and read-only
   SD card access (`fileSize`, `readFile`, `readDirectory`). It's a versioned table: new services
   are appended, and units check `UNIT_HOST_HAS(api, field)` before using one, so a unit still
-  loads on older firmware. File access is only allowed from `unit_entry()` and
-  `createInstance()`; the firmware refuses it while units' `process()` functions run.
+  loads on older firmware. File access is only allowed from `unit_entry()`,
+  `createInstance()` and `filesChanged()`; the firmware refuses it while units' `process()`
+  functions run.
+- `filesChanged(path)` (optional, appended to `UnitPlugin`): a plugin that has it gets a folder
+  of its own, `/samples/<name in lower case>`, which pages reach through the console's `smp`
+  commands (its faceplate through `metalhead.files`, doc/faceplates.md). The firmware calls it
+  from the main loop after each change; `sampler/` loads the changed kit and hands it to
+  `process()` with one pointer.
 - `UnitProcessHost`, passed to every `process()` call: transport (`play`/`stop`/`requestTempo`),
   `sendMIDIEvent`, the `UnitTimeInfo` for the block, and `midiIn`/`midiInCount`: the MIDI that
   `[midiroutes]` sends to the unit (`.Launchpad_Mini_MK3 grid`). Fields appended later are
