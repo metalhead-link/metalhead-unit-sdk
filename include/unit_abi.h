@@ -193,8 +193,25 @@ typedef struct UnitPlugin {
                     size_t frameCount,
                     const UnitParamEvent * paramEvents, size_t paramEventCount);
 
+    // Optional (may be NULL), and absent from units built before it (the firmware checks size;
+    // firmware from before 2026-12-20 never calls it). The plugin's own folder on the SD card,
+    // /samples/<its name in lower case> ("/samples/sampler"), changed: `path` (absolute) was
+    // written, renamed (the new path) or removed, by a page through the console's smp commands
+    // (a faceplate's metalhead.files, doc/faceplates.md). Having this function is what opens
+    // the folder to those commands. Called from the main loop, so file access is allowed here
+    // (unlike in process(), which may interrupt this call): load what changed, then hand it to
+    // process() so that a block in the middle of it never sees half of it (one aligned pointer
+    // written last). Allocations are never given back, so reuse what process() let go of.
+    void (*filesChanged)(const char * path);
+
     // Functions appended later go here; the firmware checks size before calling them.
 } UnitPlugin;
+
+// The smallest UnitPlugin the firmware accepts: a unit built before filesChanged was appended.
+#define UNIT_PLUGIN_MIN_SIZE    offsetof(UnitPlugin, filesChanged)
+// True if the plugin struct (its size: what the unit was built with) has `field`.
+#define UNIT_PLUGIN_HAS(plugin, field) \
+    ((plugin)->size >= offsetof(UnitPlugin, field) + sizeof(((UnitPlugin *)0)->field))
 
 // --- Services the firmware offers to units ----------------------------------------------
 
@@ -222,7 +239,7 @@ typedef struct UnitHostApi {
     void * (*allocate)(size_t size);
 
     // Files on the SD card, by absolute path ("/samples/drums/kick.wav"). Only call these
-    // from unit_entry() or createInstance(), never from process(); they block on the SD card
+    // from unit_entry(), createInstance() or filesChanged(), never from process(); they block on the SD card
     // and refuse to run in interrupt context. Negative return values are errors. The device's
     // secrets are refused, by name in any directory: *.key, connect-pair.txt, wifi.txt. Buffers
     // and entries must lie in unit memory.

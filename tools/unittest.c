@@ -211,7 +211,7 @@ static void testPlugin(const UnitPlugin * plugin, uint32_t index) {
         CHECK(0, "getPlugin(%u) returned NULL", index);
         return;
     }
-    CHECK(plugin->size >= sizeof(UnitPlugin), "plugin %u: size %u, ABI needs %zu", index, plugin->size, sizeof(UnitPlugin));
+    CHECK(plugin->size >= UNIT_PLUGIN_MIN_SIZE, "plugin %u: size %u, ABI needs %zu", index, plugin->size, (size_t)UNIT_PLUGIN_MIN_SIZE);
     CHECK(plugin->name && validName(plugin->name, UNIT_NAME_LENGTH, ""), "plugin %u: invalid name", index);
     if (!plugin->createInstance || !plugin->getNumInputs || !plugin->getNumOutputs || !plugin->getParamCount ||
             !plugin->getParamInfo || !plugin->getParamValue || !plugin->process) {
@@ -301,6 +301,27 @@ static void testPlugin(const UnitPlugin * plugin, uint32_t index) {
     // An unknown id is ignored
     UnitParamEvent unknown = { .id = 0xFFFFFFF0u, .value = 1 };
     runBlocks(plugin, instance, &unknown, 1, 1);
+
+    // Files changed while sounds play (filesChanged, unit_abi.h): with -r, change the folder's
+    // files in between runs to see a unit load them
+    if (UNIT_PLUGIN_HAS(plugin, filesChanged) && plugin->filesChanged) {
+        char folder[64] = "/samples/";
+        size_t n = strlen(folder);
+        for (const char * c = plugin->name; *c && n + 1 < sizeof(folder); c++) {
+            folder[n++] = (char)(*c >= 'A' && *c <= 'Z' ? *c - 'A' + 'a' : *c);
+        }
+        folder[n] = 0;
+        for (int round = 0; round < 3; round++) {
+            for (uint32_t i = 0; i < count && eventCount < MAX_EVENTS; i++) {
+                if (infos[i].flags & UNIT_PARAM_IS_TRIGGER) {
+                    UnitParamEvent press = { .id = infos[i].id, .value = infos[i].maxValue };
+                    runBlocks(plugin, instance, &press, 1, 1);
+                }
+            }
+            plugin->filesChanged(folder);
+            runBlocks(plugin, instance, 0, 0, round == 1 ? 48000 / FRAMES * 21 : 5);    // round 1: until all rang out
+        }
+    }
 
     if (plugin->releaseInstance) {
         plugin->releaseInstance(instance);

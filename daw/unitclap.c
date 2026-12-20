@@ -986,7 +986,7 @@ static void initialize(void) {
     uint32_t count = factory->getPluginCount();
     for (uint32_t i = 0; i < count && typeCount < MAX_PLUGINS; i++) {
         const UnitPlugin * unit = factory->getPlugin(i);
-        if (!unit || unit->size < sizeof(UnitPlugin) || !unit->name || !unit->createInstance || !unit->getNumInputs ||
+        if (!unit || unit->size < UNIT_PLUGIN_MIN_SIZE || !unit->name || !unit->createInstance || !unit->getNumInputs ||
                 !unit->getNumOutputs || !unit->getParamCount || !unit->getParamInfo || !unit->getParamValue || !unit->process) {
             hostLog("plugin %u of the unit file is incomplete, left out", i);
             continue;
