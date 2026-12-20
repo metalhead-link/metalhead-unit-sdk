@@ -202,6 +202,10 @@ typedef struct UnitPlugin {
     // (unlike in process(), which may interrupt this call): load what changed, then hand it to
     // process() so that a block in the middle of it never sees half of it (one aligned pointer
     // written last). Allocations are never given back, so reuse what process() let go of.
+    // The main loop waits while it runs (the SD card driver blocks): meters, knobs and the
+    // network stall, and after 4 s the watchdog resets the device. Read only what changed,
+    // and keep it to well under a second; loading in the background is to come (the
+    // firmware's docs/storage.md).
     void (*filesChanged)(const char * path);
 
     // Functions appended later go here; the firmware checks size before calling them.

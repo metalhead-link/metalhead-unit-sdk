@@ -55,6 +55,7 @@
     background: rgba(0,0,0,.45); color: var(--coral); font: 700 14px/1 var(--ui); cursor: pointer; display: none; }
   .editing .pad:not(.none) .clear { display: block; }
   .editing .pad { cursor: copy; }
+  .editing .pad:not(.none) .name { padding-right: 30px; }
   .off .pad { opacity: .45; cursor: default; }
   @media (pointer: coarse) { .pad .num { display: none; } }
   @media (prefers-reduced-motion: reduce) { .pad.hit::before { animation-duration: .12s; } }
@@ -421,30 +422,36 @@ async function prepare(file) {
   return encodeWav(decoded);
 }
 
-// Puts files on pads of a kit: [{ pad (0..15), file }]. Whatever was on those pads goes first.
-async function putOnPads(kitName, items, label) {
-  const kit = kits.find((k) => k.name === kitName);
+// The files converted, those that can't be left out (so they take no pad): { ready, notes }
+async function prepareAll(files) {
+  const ready = [];
   const notes = [];
-  let done = 0;
-  for (let n = 0; n < items.length; n++) {
-    const { pad, file } = items[n];
-    status(`${label}: ${n + 1} of ${items.length}, ${file.name}…`);
-    let wav;
+  for (let n = 0; n < files.length; n++) {
+    status(`Reading ${n + 1} of ${files.length}, ${files[n].name}…`);
     try {
-      wav = await prepare(file);
+      const wav = await prepare(files[n]);
+      if (wav.cut) notes.push(`${files[n].name}: cut to ${MAX_SECONDS} s`);
+      ready.push(Object.assign(files[n], { wav }));
     } catch (e) {
       notes.push(e.message);
-      continue;
     }
+  }
+  return { ready, notes };
+}
+
+// Puts converted files on pads of a kit: [{ pad (0..15), file }]. Whatever was on those pads goes first.
+async function putOnPads(kitName, items, label, notes = []) {
+  const kit = kits.find((k) => k.name === kitName);
+  for (let n = 0; n < items.length; n++) {
+    const { pad, file } = items[n];
+    status(`${label}: sending ${n + 1} of ${items.length}, ${file.name}…`);
     const old = kit?.pads[pad];
     const path = `${kitName}/${padFile(pad, file.name)}`;
     if (old && `${kitName}/${old.file}` !== path) await mh.files.remove(`${kitName}/${old.file}`);
-    await mh.files.put(path, wav.bytes, (p) => progress((n + p) / items.length));
-    if (wav.cut) notes.push(`${file.name}: cut to ${MAX_SECONDS} s`);
-    done++;
+    await mh.files.put(path, file.wav.bytes, (p) => progress((n + p) / items.length));
     progress((n + 1) / items.length);
   }
-  return `${label}: ${done} of ${items.length} on the pads.` + (notes.length ? ' ' + notes.join('; ') : '');
+  return `${label}: ${items.length} on the pads.` + (notes.length ? ' ' + notes.join('; ') : '');
 }
 
 // Files in a natural order ("2 snare" before "10 crash"), the numbered ones on their pads
@@ -473,11 +480,13 @@ async function newKitFrom(folderName, files) {
   if (!audio.length) return status(`No audio files in ${folderName || 'that'}.`, true);
   if (kits.length >= MAX_KITS) return status(`The Sampler holds ${MAX_KITS} kits: delete one first.`, true);
   const name = freeKitName(folderName || 'New kit');
-  const { items, skipped } = assign(audio);
   await job(`Kit ${name}`, async () => {
+    const { ready, notes } = await prepareAll(audio);
+    if (!ready.length) throw new Error(notes.join('; '));
+    const { items, skipped } = assign(ready);
     await mh.files.mkdir(name);
     kits = kitsFrom(await mh.files.list());
-    const r = await putOnPads(name, items, `Kit ${name}`);
+    const r = await putOnPads(name, items, `Kit ${name}`, notes);
     kits = kitsFrom(await mh.files.list());
     selectKit(name);
     return r + (skipped ? ` ${skipped} more files didn't fit on ${PADS} pads.` : '');
@@ -491,14 +500,22 @@ async function addToKit(files) {
   if (!kit) return newKitFrom('New kit', audio);
   const empty = [...Array(PADS).keys()].filter((i) => !kit.pads[i]);
   if (!empty.length) return status(`${kit.name} has no empty pad: drop a file on a pad to replace it.`, true);
-  const { items, skipped } = assign(audio, empty);
-  await job(`Adding to ${kit.name}`, async () => (await putOnPads(kit.name, items, kit.name)) + (skipped ? ` ${skipped} didn't fit.` : ''));
+  await job(`Adding to ${kit.name}`, async () => {
+    const { ready, notes } = await prepareAll(audio);
+    if (!ready.length) throw new Error(notes.join('; '));
+    const { items, skipped } = assign(ready, empty);
+    return (await putOnPads(kit.name, items, kit.name, notes)) + (skipped ? ` ${skipped} didn't fit.` : '');
+  });
 }
 
 async function replacePad(i, file) {
   const kit = currentKit();
   if (!kit) return newKitFrom('New kit', [file]);
-  await job(`Pad ${i + 1}`, () => putOnPads(kit.name, [{ pad: i, file }], `Pad ${i + 1}`));
+  await job(`Pad ${i + 1}`, async () => {
+    const { ready, notes } = await prepareAll([file]);
+    if (!ready.length) throw new Error(notes.join('; '));
+    return putOnPads(kit.name, [{ pad: i, file: ready[0] }], `Pad ${i + 1}`, notes);
+  });
 }
 
 async function clearPad(i) {
