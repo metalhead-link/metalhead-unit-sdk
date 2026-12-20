@@ -1,1 +1,651 @@
-<!doctype html><title>Sampler</title>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sampler</title>
+<link rel="stylesheet" href="kit.css">
+<style>
+  /* Sixteen pads, four across from the bottom left as on a drum machine, playing the chosen kit:
+     a folder of /samples/sampler. With configui connected to the metalhead (metalhead.files),
+     kits are made here from a computer's folders and files, converted to 48 kHz WAV. */
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-bottom: 10px; }
+  .bar mh-knob { flex: none; width: 76px; }
+  .bar mh-knob svg { max-width: 56px; }
+  .out { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .out mh-meter { height: 62px; }
+  .kitsel { display: flex; flex-direction: column; gap: 5px; flex: 1 1 220px; min-width: 0; }
+  .kitrow { display: flex; gap: 6px; align-items: stretch; min-width: 0; }
+  .kitname { flex: 1; min-width: 0; font: 600 15px/1.2 var(--ui); color: var(--ink); background: var(--lcdBg, #0e1912);
+    border: 1px solid var(--edge); border-radius: 7px; padding: 8px 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kitname small { font-weight: 500; color: var(--muted); margin-right: 6px; }
+  .btn { font: 600 11px/1 var(--ui); letter-spacing: .03em; padding: 8px 10px; min-height: 32px; border: 1px solid var(--edge);
+    border-radius: 7px; color: var(--ink); background: var(--panelHi, #2b2c30); cursor: pointer; -webkit-user-select: none; user-select: none; }
+  .btn:disabled { opacity: .4; cursor: default; }
+  .btn.primary { background: var(--mint); color: #102a20; border-color: transparent; }
+  .btn.danger { color: var(--coral); }
+  .btn.armed { background: var(--coral); color: #2a1210; }
+  .btn[aria-pressed="true"] { background: var(--mint); color: #102a20; }
+  .seg { display: inline-flex; border: 1px solid var(--edge); border-radius: 7px; overflow: clip; }
+  .seg .btn { border: 0; border-radius: 0; background: var(--panel); color: var(--muted); }
+  .seg .btn[aria-pressed="true"] { background: var(--mint); color: #102a20; }
+  .right { display: flex; flex-direction: column; gap: 5px; margin-left: auto; }
+
+  .pads { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: clamp(6px, 2vw, 10px);
+    max-width: 560px; margin: 0 auto; }
+  .pad { --c: var(--mint); position: relative; aspect-ratio: 1; border-radius: 10px; cursor: pointer; outline: none;
+    background: linear-gradient(160deg, #3a3b41, #26272b 70%); border: 1px solid #0b0b0c;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.07), inset 0 -3px 0 rgba(0,0,0,.35), 0 3px 8px rgba(0,0,0,.45);
+    display: flex; flex-direction: column; justify-content: space-between; padding: 8px 9px; overflow: hidden;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  .pad::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+    background: radial-gradient(circle at 50% 60%, var(--c), transparent 72%); opacity: 0; }
+  .pad.hit::before { animation: flash .32s ease-out; }
+  @keyframes flash { from { opacity: var(--v, 1); } to { opacity: 0; } }
+  .pad .stripe { height: 3px; width: 26px; border-radius: 2px; background: var(--c); opacity: .85; }
+  .pad .name { position: relative; font: 600 clamp(11px, 3vw, 13px)/1.15 var(--ui); color: var(--ink);
+    overflow-wrap: anywhere; text-shadow: 0 1px 1px #000; }
+  .pad .num { position: absolute; top: 7px; right: 8px; font: 500 10px var(--mono, ui-monospace, monospace); color: var(--muted); opacity: .7; }
+  .pad.none { background: #1f2023; box-shadow: inset 0 0 0 1px #2c2d31; cursor: default; }
+  .pad.none .name { color: var(--faint, #5d5c57); font-weight: 500; }
+  .pad.none .stripe { opacity: .2; }
+  .pad:focus-visible { box-shadow: 0 0 0 2px var(--c), 0 3px 8px rgba(0,0,0,.45); }
+  .pad.down { transform: translateY(1px); box-shadow: inset 0 1px 0 rgba(255,255,255,.05), 0 1px 3px rgba(0,0,0,.5); }
+  .pad.target { box-shadow: 0 0 0 2px var(--sunny), 0 3px 8px rgba(0,0,0,.45); }
+  .pad .clear { position: absolute; bottom: 6px; right: 6px; width: 30px; height: 30px; border-radius: 6px; border: 1px solid var(--edge);
+    background: rgba(0,0,0,.45); color: var(--coral); font: 700 14px/1 var(--ui); cursor: pointer; display: none; }
+  .editing .pad:not(.none) .clear { display: block; }
+  .editing .pad { cursor: copy; }
+  .off .pad { opacity: .45; cursor: default; }
+  @media (pointer: coarse) { .pad .num { display: none; } }
+  @media (prefers-reduced-motion: reduce) { .pad.hit::before { animation-duration: .12s; } }
+  .hint { margin: 10px 0 0; text-align: center; color: var(--muted); font-size: 12px; }
+
+  .edit { margin-top: 12px; border-top: 1px solid var(--edge); padding-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+  .edit[hidden] { display: none; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .row input[type="text"] { flex: 1 1 160px; min-width: 0; font: 500 13px var(--ui); color: var(--ink); background: var(--panel);
+    border: 1px solid var(--edge); border-radius: 7px; padding: 7px 9px; min-height: 32px; box-sizing: border-box; }
+  .drop { border: 1.5px dashed var(--edge); border-radius: 10px; padding: 14px; text-align: center; color: var(--muted); font-size: 12px; line-height: 1.45; }
+  body.over .drop { border-color: var(--mint); color: var(--ink); }
+  .status { min-height: 16px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  .status.error { color: var(--coral); }
+  .progress { height: 4px; border-radius: 2px; background: var(--panel); overflow: hidden; }
+  .progress i { display: block; height: 100%; width: 0; background: var(--mint); transition: width .15s; }
+  .progress[hidden] { display: none; }
+  input[type="file"] { display: none; }
+</style>
+</head>
+<body>
+<div class="mh-panel" id="panel">
+  <div class="bar">
+    <div class="kitsel">
+      <span class="mh-label">Kit</span>
+      <div class="kitrow">
+        <button type="button" class="btn" id="prev" aria-label="Previous kit">◀</button>
+        <div class="kitname" id="kitname" aria-live="polite">–</div>
+        <button type="button" class="btn" id="next" aria-label="Next kit">▶</button>
+      </div>
+    </div>
+    <mh-knob param="volume" label="Volume" format="percent"></mh-knob>
+    <div class="out"><span class="mh-label">Out</span><div class="mh-meters"><mh-meter source="out" channel="1"></mh-meter><mh-meter source="out" channel="2"></mh-meter></div></div>
+    <div class="right">
+      <span class="mh-label">Velocity</span>
+      <div class="seg" role="group" aria-label="Velocity">
+        <button type="button" class="btn" id="vel-full" aria-pressed="true" title="Every hit at full velocity">Full</button>
+        <button type="button" class="btn" id="vel-height" aria-pressed="false" title="Softer toward the bottom of a pad">By height</button>
+      </div>
+      <button type="button" class="btn" id="editbtn" aria-pressed="false" hidden>Edit kits</button>
+    </div>
+  </div>
+  <div class="pads" id="pads" role="group" aria-label="Pads"></div>
+  <p class="hint" id="hint"></p>
+
+  <div class="edit" id="edit" hidden>
+    <div class="drop" id="drop">
+      Drop a folder here for a new kit, or audio files to fill this kit's empty pads; a file dropped on a pad replaces it.
+      WAV, AIFF, MP3, FLAC, M4A, up to 20 seconds each, sent as 48 kHz 16-bit WAV.
+    </div>
+    <div class="row">
+      <button type="button" class="btn primary" id="newfolder">New kit from a folder…</button>
+      <button type="button" class="btn" id="addfiles">Add files to this kit…</button>
+      <input type="file" id="folderinput" webkitdirectory multiple>
+      <input type="file" id="fileinput" multiple accept="audio/*,.wav,.wave,.aif,.aiff,.mp3,.flac,.m4a,.ogg,.caf">
+    </div>
+    <div class="row">
+      <input type="text" id="kitfield" maxlength="40" placeholder="Kit name" aria-label="Kit name" autocomplete="off" spellcheck="false">
+      <button type="button" class="btn" id="rename">Rename</button>
+      <button type="button" class="btn" id="newkit">New empty kit</button>
+      <button type="button" class="btn danger" id="delete">Delete kit</button>
+    </div>
+    <div class="progress" id="progress" hidden><i></i></div>
+    <div class="status" id="status" role="status"></div>
+  </div>
+</div>
+<script src="kit.js"></script>
+<script>
+'use strict';
+const mh = window.metalhead;
+const $ = (id) => document.getElementById(id);
+const PADS = 16;
+const MAX_KITS = 32;
+const MAX_SECONDS = 20;
+const RATE = 48000;
+const KEYS = ['z', 'x', 'c', 'v', 'a', 's', 'd', 'f', 'q', 'w', 'e', 'r', '1', '2', '3', '4'];
+const AUDIO = /\.(wav|wave|aif|aiff|aifc|mp3|flac|m4a|aac|ogg|oga|opus|caf)$/i;
+
+let byHeight = false;
+let kits = [];                  // [{ name, pads: [{ file, size } | null x16] }], in the unit's order
+let haveFiles = false;          // metalhead.files is offered (a device, not the store's demo)
+let listed = false;             // the folder was read at least once
+let busy = false;
+let editing = false;
+const padEls = [];
+
+// --- What the unit plays (sampler.c): kits in name order, numbered files on their pads ----------
+
+const byteOrder = (a, b) => (a < b ? -1 : a > b ? 1 : 0);   // as the unit sorts (ASCII names)
+function padNumberOf(file) {
+  const m = /^(\d{1,3})[ \-_.]/.exec(file);
+  const n = m ? +m[1] : 0;
+  return n >= 1 && n <= PADS ? n : 0;
+}
+function kitsFrom(list) {
+  const folders = list.filter((f) => f.dir && !f.path.includes('/')).map((f) => f.path).sort(byteOrder).slice(0, MAX_KITS);
+  return folders.map((name) => {
+    const files = list.filter((f) => !f.dir && f.path.startsWith(name + '/') && /\.wav$/i.test(f.path))
+      .map((f) => ({ file: f.path.slice(name.length + 1), size: f.size }))
+      .filter((f) => !f.file.includes('/') && !f.file.startsWith('.') && f.file.length < 64)
+      .sort((a, b) => byteOrder(a.file, b.file)).slice(0, 64);
+    const pads = new Array(PADS).fill(null);
+    const loose = [];
+    for (const f of files) {
+      const n = padNumberOf(f.file);
+      if (n && !pads[n - 1]) pads[n - 1] = f; else loose.push(f);
+    }
+    for (const f of loose) {
+      const free = pads.indexOf(null);
+      if (free >= 0) pads[free] = f;
+    }
+    return { name, pads };
+  });
+}
+
+// "03 Snare Tight.wav" -> "Snare Tight"
+const labelOf = (file) => file.replace(/\.wav$/i, '').replace(/^\d{1,3}[ \-_.]+/, '') || file;
+function colorOf(name) {
+  const n = name.toLowerCase();
+  if (/kick|bd|bass|tom|808/.test(n)) return 'var(--coral)';
+  if (/snare|sd|rim|clap|snap/.test(n)) return 'var(--sunny)';
+  if (/hat|hh|cym|crash|ride|splash|china|shaker/.test(n)) return 'var(--blue)';
+  return 'var(--mint)';
+}
+const BUILTIN = ['Kick', 'Snare', 'Rim', 'Clap', 'Closed hat', 'Open hat', 'Low tom', 'Mid tom', 'High tom', 'Cowbell', 'Crash'];
+
+const kitIndex = () => Math.round(MH.value('kit'));
+const currentKit = () => kits[kitIndex()] || null;
+
+// --- Drawing ----------------------------------------------------------------------------------
+
+function showKit() {
+  const k = kitIndex();
+  const kit = kits[k];
+  const text = mh.value('kit')?.text;
+  const name = kit ? kit.name : listed && !kits.length ? 'Built-in' : (text && text !== '-' ? text : listed ? '(no kit)' : '–');
+  const el = $('kitname');
+  el.replaceChildren();
+  const num = document.createElement('small');
+  num.textContent = String(k + 1);
+  el.append(num, document.createTextNode(name));
+  el.title = name;
+  const count = listed ? Math.max(1, kits.length) : MAX_KITS;
+  $('prev').disabled = !mh.enabled || k <= 0;
+  $('next').disabled = !mh.enabled || k >= count - 1;
+  $('kitfield').placeholder = kit ? kit.name : 'Kit name';
+  $('rename').disabled = $('delete').disabled = busy || !kit;
+  $('addfiles').disabled = busy || !kit;
+  $('newfolder').disabled = $('newkit').disabled = busy;
+  showPads();
+}
+
+function padName(i) {
+  const kit = currentKit();
+  if (kit) return kit.pads[i] ? labelOf(kit.pads[i].file) : null;
+  if (listed && !kits.length) return BUILTIN[i] || null;   // the built-in kit
+  return listed ? null : `Pad ${i + 1}`;                    // not read (the store's demo, no files)
+}
+
+function showPads() {
+  for (let i = 0; i < PADS; i++) {
+    const pad = padEls[i];
+    const name = padName(i);
+    pad.classList.toggle('none', !name);
+    pad.querySelector('.name').textContent = name || (editing ? 'Drop a sample' : '—');
+    pad.style.setProperty('--c', name ? colorOf(name) : 'var(--muted)');
+    pad.setAttribute('aria-label', `Pad ${i + 1}${name ? ': ' + name : ', empty'}`);
+  }
+}
+
+function build() {
+  // Rows of four from the bottom: pad 1 bottom left
+  const cells = [];
+  for (let r = 3; r >= 0; r--) for (let c = 0; c < 4; c++) cells.push(r * 4 + c);
+  $('pads').replaceChildren(...cells.map((i) => {
+    const pad = document.createElement('div');
+    pad.className = 'pad';
+    pad.dataset.param = `pad${i + 1}`;
+    pad.tabIndex = 0;
+    pad.setAttribute('role', 'button');
+    const stripe = document.createElement('span');
+    stripe.className = 'stripe';
+    const name = document.createElement('span');
+    name.className = 'name';
+    const num = document.createElement('span');
+    num.className = 'num';
+    num.textContent = `${i + 1} · ${KEYS[i].toUpperCase()}`;
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'clear';
+    clear.textContent = '×';
+    clear.title = 'Empty this pad';
+    clear.setAttribute('aria-label', `Empty pad ${i + 1}`);
+    clear.addEventListener('pointerdown', (e) => e.stopPropagation());
+    clear.addEventListener('click', (e) => { e.stopPropagation(); clearPad(i); });
+    pad.append(stripe, name, num, clear);
+    // A hit is the finger or button going down. Several at once (a pointer per finger). The pad
+    // keeps its own touches by cancelling them, so the page scrolls everywhere else.
+    pad.addEventListener('pointerdown', (e) => {
+      if (e.button > 0 || pad.classList.contains('none')) return;
+      const r = pad.getBoundingClientRect();
+      const v = byHeight ? Math.max(0.2, Math.min(1, 1 - (e.clientY - r.top) / r.height * 0.8)) : 1;
+      pad.classList.add('down');
+      hit(i, v);
+    });
+    const up = () => pad.classList.remove('down');
+    pad.addEventListener('pointerup', up);
+    pad.addEventListener('pointercancel', up);
+    pad.addEventListener('pointerleave', up);
+    const own = (e) => { if (e.cancelable && !e.target.closest('.clear')) e.preventDefault(); };
+    pad.addEventListener('touchstart', own, { passive: false });
+    pad.addEventListener('touchmove', own, { passive: false });
+    pad.addEventListener('contextmenu', own);
+    pad.addEventListener('keydown', (e) => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); hit(i, 1); } });
+    // A file dropped on a pad goes on that pad
+    pad.addEventListener('dragover', (e) => { if (canEdit()) { e.preventDefault(); e.stopPropagation(); pad.classList.add('target'); } });
+    pad.addEventListener('dragleave', () => pad.classList.remove('target'));
+    pad.addEventListener('drop', (e) => {
+      pad.classList.remove('target');
+      if (!canEdit()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      document.body.classList.remove('over');
+      droppedFiles(e.dataTransfer).then((found) => {
+        const file = found.files.find((f) => AUDIO.test(f.name));
+        if (file) replacePad(i, file);
+      });
+    });
+    padEls[i] = pad;
+    return pad;
+  }));
+}
+
+function hit(i, velocity) {
+  if (!mh.enabled) return;
+  mh.trigger(`pad${i + 1}`, velocity);
+  const pad = padEls[i];
+  pad.style.setProperty('--v', String(0.35 + 0.65 * velocity));
+  pad.classList.remove('hit');
+  void pad.offsetWidth;          // restart the flash
+  pad.classList.add('hit');
+}
+
+// --- The folder on the card -------------------------------------------------------------------
+
+const canEdit = () => haveFiles && !busy && mh.enabled;
+
+function status(text, error = false) {
+  const s = $('status');
+  s.textContent = text;
+  s.classList.toggle('error', error);
+}
+
+function progress(fraction) {
+  const p = $('progress');
+  p.hidden = fraction === null;
+  p.firstElementChild.style.width = `${Math.round((fraction || 0) * 100)}%`;
+}
+
+async function refresh() {
+  if (!haveFiles) return;
+  try {
+    kits = kitsFrom(await mh.files.list());
+    listed = true;
+  } catch (e) {
+    status(e.message, true);
+  }
+  showKit();
+}
+
+// Runs one change to the card; the unit loads it by itself (filesChanged)
+async function job(what, fn) {
+  if (busy) return;
+  busy = true;
+  showKit();
+  status(what + '…');
+  try {
+    const done = await fn();
+    status(done || 'Done.');
+  } catch (e) {
+    status(`${what}: ${e.message}`, true);
+  }
+  progress(null);
+  busy = false;
+  await refresh();
+}
+
+// A name the card takes: ASCII letters, digits, spaces and _-.,()&+'#!, nothing else
+function cleanName(name, max = 48) {
+  const s = name.normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9 _\-.,()&+'#!]+/g, ' ')
+    .replace(/\s+/g, ' ').replace(/^[ .]+|[ .]+$/g, '').slice(0, max).replace(/[ .]+$/, '');
+  return s || 'Sample';
+}
+const fileStem = (name) => cleanName(name.replace(/\.[^.]+$/, ''), 44);
+const padFile = (pad, name) => `${String(pad + 1).padStart(2, '0')} ${fileStem(name).replace(/^\d{1,3}[ \-_.]+/, '') || 'Sample'}.wav`;
+
+function freeKitName(base, except) {
+  const taken = new Set(kits.map((k) => k.name.toLowerCase()).filter((n) => n !== except?.toLowerCase()));
+  let name = cleanName(base, 40);
+  for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${cleanName(base, 36)} ${n}`;
+  return name;
+}
+
+// --- Audio: any file the browser decodes, as 48 kHz 16-bit WAV ----------------------------------
+
+let decoder = null;
+async function decode(file) {
+  const data = await file.arrayBuffer();
+  const Ctx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  if (Ctx) {
+    decoder ??= new Ctx(2, RATE, RATE);
+    try {
+      // (decoded at the context's rate: 48 kHz)
+      return await new Promise((resolve, reject) => {
+        const p = decoder.decodeAudioData(data.slice(0), resolve, reject);
+        if (p && p.then) p.then(resolve, reject);
+      });
+    } catch { /* below */ }
+  }
+  // Not decodable here: a WAV goes as it is, the unit reads PCM and float WAVs of any rate
+  if (/\.wave?$/i.test(file.name) && data.byteLength <= 32 * 1024 * 1024) return data;
+  throw new Error(`${file.name}: not an audio file this browser can read`);
+}
+
+function encodeWav(buffer) {
+  const rate = buffer.sampleRate;
+  let channels = Math.min(2, buffer.numberOfChannels);
+  const chans = [...Array(channels)].map((_, c) => buffer.getChannelData(c));
+  let frames = Math.min(buffer.length, MAX_SECONDS * rate);
+  // Two equal channels are one
+  if (channels === 2) {
+    let same = true;
+    for (let i = 0; i < frames && same; i += 7) same = Math.abs(chans[0][i] - chans[1][i]) < 1e-5;
+    if (same) channels = 1;
+  }
+  // Silence at the end (below -72 dB) isn't kept; the start is: its timing is the sound's
+  const floor = 2.5e-4;
+  let end = frames;
+  while (end > 1 && chans.slice(0, channels).every((ch) => Math.abs(ch[end - 1]) < floor)) end--;
+  frames = Math.min(frames, end + Math.round(rate * 0.01));
+  const fade = buffer.length > MAX_SECONDS * rate ? Math.min(frames, Math.round(rate * 0.005)) : 0;
+  const bytes = new ArrayBuffer(44 + frames * channels * 2);
+  const v = new DataView(bytes);
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  str(0, 'RIFF'); v.setUint32(4, 36 + frames * channels * 2, true); str(8, 'WAVE');
+  str(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, channels, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * channels * 2, true); v.setUint16(32, channels * 2, true); v.setUint16(34, 16, true);
+  str(36, 'data'); v.setUint32(40, frames * channels * 2, true);
+  let o = 44;
+  for (let i = 0; i < frames; i++) {
+    const g = fade && i >= frames - fade ? (frames - 1 - i) / fade : 1;
+    for (let c = 0; c < channels; c++) {
+      const x = Math.max(-1, Math.min(1, chans[c][i] * g));
+      v.setInt16(o, Math.round(x < 0 ? x * 32768 : x * 32767), true);
+      o += 2;
+    }
+  }
+  return { bytes, cut: buffer.length > MAX_SECONDS * rate };
+}
+
+async function prepare(file) {
+  const decoded = await decode(file);
+  if (decoded instanceof ArrayBuffer) return { bytes: decoded, cut: false };
+  return encodeWav(decoded);
+}
+
+// Puts files on pads of a kit: [{ pad (0..15), file }]. Whatever was on those pads goes first.
+async function putOnPads(kitName, items, label) {
+  const kit = kits.find((k) => k.name === kitName);
+  const notes = [];
+  let done = 0;
+  for (let n = 0; n < items.length; n++) {
+    const { pad, file } = items[n];
+    status(`${label}: ${n + 1} of ${items.length}, ${file.name}…`);
+    let wav;
+    try {
+      wav = await prepare(file);
+    } catch (e) {
+      notes.push(e.message);
+      continue;
+    }
+    const old = kit?.pads[pad];
+    const path = `${kitName}/${padFile(pad, file.name)}`;
+    if (old && `${kitName}/${old.file}` !== path) await mh.files.remove(`${kitName}/${old.file}`);
+    await mh.files.put(path, wav.bytes, (p) => progress((n + p) / items.length));
+    if (wav.cut) notes.push(`${file.name}: cut to ${MAX_SECONDS} s`);
+    done++;
+    progress((n + 1) / items.length);
+  }
+  return `${label}: ${done} of ${items.length} on the pads.` + (notes.length ? ' ' + notes.join('; ') : '');
+}
+
+// Files in a natural order ("2 snare" before "10 crash"), the numbered ones on their pads
+function assign(files, freePads) {
+  const sorted = [...files].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  const free = freePads ? [...freePads] : [...Array(PADS).keys()];
+  const items = [];
+  const loose = [];
+  for (const file of sorted) {
+    const n = padNumberOf(file.name) - 1;
+    if (n >= 0 && free.includes(n)) { items.push({ pad: n, file }); free.splice(free.indexOf(n), 1); } else loose.push(file);
+  }
+  for (const file of loose) if (free.length) items.push({ pad: free.shift(), file });
+  return { items: items.sort((a, b) => a.pad - b.pad), skipped: sorted.length - items.length };
+}
+
+function selectKit(name) {
+  const i = kits.findIndex((k) => k.name === name);
+  if (i >= 0) MH.set('kit', i);
+}
+
+const audioOf = (files) => files.filter((f) => AUDIO.test(f.name) && !f.name.startsWith('.'));
+
+async function newKitFrom(folderName, files) {
+  const audio = audioOf(files);
+  if (!audio.length) return status(`No audio files in ${folderName || 'that'}.`, true);
+  if (kits.length >= MAX_KITS) return status(`The Sampler holds ${MAX_KITS} kits: delete one first.`, true);
+  const name = freeKitName(folderName || 'New kit');
+  const { items, skipped } = assign(audio);
+  await job(`Kit ${name}`, async () => {
+    await mh.files.mkdir(name);
+    kits = kitsFrom(await mh.files.list());
+    const r = await putOnPads(name, items, `Kit ${name}`);
+    kits = kitsFrom(await mh.files.list());
+    selectKit(name);
+    return r + (skipped ? ` ${skipped} more files didn't fit on ${PADS} pads.` : '');
+  });
+}
+
+async function addToKit(files) {
+  const kit = currentKit();
+  const audio = audioOf(files);
+  if (!audio.length) return status('No audio files in that.', true);
+  if (!kit) return newKitFrom('New kit', audio);
+  const empty = [...Array(PADS).keys()].filter((i) => !kit.pads[i]);
+  if (!empty.length) return status(`${kit.name} has no empty pad: drop a file on a pad to replace it.`, true);
+  const { items, skipped } = assign(audio, empty);
+  await job(`Adding to ${kit.name}`, async () => (await putOnPads(kit.name, items, kit.name)) + (skipped ? ` ${skipped} didn't fit.` : ''));
+}
+
+async function replacePad(i, file) {
+  const kit = currentKit();
+  if (!kit) return newKitFrom('New kit', [file]);
+  await job(`Pad ${i + 1}`, () => putOnPads(kit.name, [{ pad: i, file }], `Pad ${i + 1}`));
+}
+
+async function clearPad(i) {
+  const kit = currentKit();
+  if (!kit || !kit.pads[i] || !canEdit()) return;
+  await job(`Emptying pad ${i + 1}`, async () => { await mh.files.remove(`${kit.name}/${kit.pads[i].file}`); return `Pad ${i + 1} is empty.`; });
+}
+
+// --- Picking and dropping ---------------------------------------------------------------------
+
+// The files of a drop, and the folder's name if one folder was dropped: { folder, files }
+async function droppedFiles(dt) {
+  const entries = [...(dt.items || [])].map((it) => it.webkitGetAsEntry?.()).filter(Boolean);
+  if (entries.length === 1 && entries[0].isDirectory) {
+    const files = [];
+    const walk = async (dir, depth) => {
+      const reader = dir.createReader();
+      for (;;) {
+        const batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+        if (!batch.length) break;
+        for (const e of batch) {
+          if (e.isFile) files.push(await new Promise((res, rej) => e.file(res, rej)));
+          else if (e.isDirectory && depth < 2) await walk(e, depth + 1);
+        }
+      }
+    };
+    await walk(entries[0], 0);
+    return { folder: entries[0].name, files };
+  }
+  return { folder: null, files: [...(dt.files || [])] };
+}
+
+addEventListener('dragover', (e) => { if (canEdit()) { e.preventDefault(); document.body.classList.add('over'); } });
+addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('over'); });
+addEventListener('drop', (e) => {
+  document.body.classList.remove('over');
+  if (!canEdit()) return;
+  e.preventDefault();
+  if (!editing) setEditing(true);
+  droppedFiles(e.dataTransfer).then(({ folder, files }) => (folder ? newKitFrom(folder, files) : addToKit(files)));
+});
+
+$('newfolder').addEventListener('click', () => $('folderinput').click());
+$('addfiles').addEventListener('click', () => $('fileinput').click());
+$('folderinput').addEventListener('change', (e) => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  const folder = files[0]?.webkitRelativePath?.split('/')[0] || 'New kit';
+  newKitFrom(folder, files);
+});
+$('fileinput').addEventListener('change', (e) => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  addToKit(files);
+});
+
+$('rename').addEventListener('click', () => {
+  const kit = currentKit();
+  const name = $('kitfield').value.trim();
+  if (!kit || !name) return status('Type the new name first.', true);
+  const clean = freeKitName(name, kit.name);
+  if (clean === kit.name) return;
+  job(`Renaming ${kit.name}`, async () => {
+    await mh.files.rename(kit.name, clean);
+    $('kitfield').value = '';
+    kits = kitsFrom(await mh.files.list());
+    selectKit(clean);
+    return `Renamed to ${clean}.`;
+  });
+});
+$('newkit').addEventListener('click', () => {
+  if (kits.length >= MAX_KITS) return status(`The Sampler holds ${MAX_KITS} kits.`, true);
+  const name = freeKitName($('kitfield').value.trim() || 'New kit');
+  job(`Kit ${name}`, async () => {
+    await mh.files.mkdir(name);
+    $('kitfield').value = '';
+    kits = kitsFrom(await mh.files.list());
+    selectKit(name);
+    return `${name} is empty: drop samples on its pads.`;
+  });
+});
+// Deleting takes two clicks (a faceplate has no confirm())
+let armed = null;
+$('delete').addEventListener('click', () => {
+  const kit = currentKit();
+  const b = $('delete');
+  if (!kit) return;
+  if (armed !== kit.name) {
+    armed = kit.name;
+    b.classList.add('armed');
+    b.textContent = `Delete ${kit.name}?`;
+    setTimeout(() => { if (armed === kit.name) disarm(); }, 4000);
+    return;
+  }
+  disarm();
+  job(`Deleting ${kit.name}`, async () => { await mh.files.remove(kit.name); return `${kit.name} is gone.`; });
+});
+function disarm() {
+  armed = null;
+  $('delete').classList.remove('armed');
+  $('delete').textContent = 'Delete kit';
+}
+
+function setEditing(on) {
+  editing = on;
+  $('edit').hidden = !on;
+  $('editbtn').setAttribute('aria-pressed', String(on));
+  $('panel').classList.toggle('editing', on);
+  showPads();
+}
+$('editbtn').addEventListener('click', () => setEditing(!editing));
+
+// --- Kits, keys, velocity ---------------------------------------------------------------------
+
+$('prev').addEventListener('click', () => MH.set('kit', kitIndex() - 1));
+$('next').addEventListener('click', () => MH.set('kit', kitIndex() + 1));
+
+addEventListener('keydown', (e) => {
+  if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.('mh-knob, button, input')) return;
+  if (e.key === '[' || e.key === ']') { MH.set('kit', kitIndex() + (e.key === ']' ? 1 : -1)); return; }
+  const i = KEYS.indexOf(e.key.toLowerCase());
+  if (i < 0 || padEls[i].classList.contains('none')) return;
+  e.preventDefault();
+  hit(i, 1);
+});
+
+for (const [id, on] of [['vel-full', false], ['vel-height', true]]) {
+  $(id).addEventListener('click', () => {
+    byHeight = on;
+    $('vel-full').setAttribute('aria-pressed', String(!on));
+    $('vel-height').setAttribute('aria-pressed', String(on));
+  });
+}
+
+MH.onChange((name) => { if (!name || name === 'kit') showKit(); });
+const showState = (enabled) => { $('panel').classList.toggle('off', !enabled); showKit(); };
+mh.on('state', ({ enabled }) => { showState(enabled); if (enabled) refresh(); });
+build();
+mh.ready.then((info) => {
+  haveFiles = !!mh.files?.available;
+  $('editbtn').hidden = !haveFiles;
+  $('hint').textContent = haveFiles
+    ? (matchMedia('(pointer: coarse)').matches ? '' : 'Keys: Z X C V, A S D F, Q W E R, 1 2 3 4 (bottom row first); [ and ] change the kit.')
+    : (info.demo ? '' : 'Making kits here needs configui connected to the metalhead, and firmware that keeps samples for faceplates.');
+  showState(info.enabled);
+  refresh();
+});
+</script>
+</body>
+</html>

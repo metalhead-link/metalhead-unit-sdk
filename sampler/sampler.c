@@ -900,9 +900,46 @@ static void scan(const char * changed) {
         }
     }
     sortNames(kitNames, 0, count);
+    // Only the kit that changed is read again (main loop time: the watchdog wants it back in
+    // seconds): "/samples/sampler/<kit>/<file>" or "/samples/sampler/<kit>". The others are
+    // the old set's, unless the whole folder changed.
+    char changedKit[KIT_NAME_LENGTH] = "";
+    size_t prefix = stringLength(FOLDER "/");
+    int whole = !changed || !old;
+    if (!whole) {
+        const char * c = changed;
+        const char * f = FOLDER "/";
+        while (*f && *c == *f) {
+            c++;
+            f++;
+        }
+        size_t n = 0;
+        while (!*f && c[n] && c[n] != '/' && n + 1 < sizeof(changedKit)) {
+            changedKit[n] = c[n];
+            n++;
+        }
+        changedKit[n] = 0;
+        whole = *f || n == 0 || stringLength(changed) < prefix;
+    }
     for (int k = 0; k < count; k++) {
-        copyString(set->kits[k].name, kitNames[k], KIT_NAME_LENGTH);
-        scanKit(&set->kits[k], old, changed);
+        struct Kit * kit = &set->kits[k];
+        copyString(kit->name, kitNames[k], KIT_NAME_LENGTH);
+        const struct Kit * same = 0;
+        for (int i = 0; !whole && i < old->count && !same; i++) {
+            if (stringsEqual(old->kits[i].name, kit->name) && !stringsEqual(kit->name, changedKit)) {
+                same = &old->kits[i];
+            }
+        }
+        if (same) {
+            *kit = *same;
+        } else {
+            scanKit(kit, old, changed);
+            int pads = 0;
+            for (int p = 0; p < PADS; p++) {
+                pads += kit->pads[p] != 0;
+            }
+            api->log("Sampler: kit %d %s, %d pads", k, kit->name, pads);
+        }
     }
     set->count = count;
     if (count == 0) {
@@ -923,13 +960,6 @@ static void scan(const char * changed) {
     }
     __atomic_store_n(&current, set, __ATOMIC_RELEASE);
     replaced(old);
-    for (int k = 0; k < set->count; k++) {
-        int pads = 0;
-        for (int p = 0; p < PADS; p++) {
-            pads += set->kits[k].pads[p] != 0;
-        }
-        api->log("Sampler: kit %d %s, %d pads", k, set->kits[k].name, pads);
-    }
     api->log("Sampler: %d kits, %d MB of sample memory used", set->count, (int)((memoryUsed + (1u << 19)) >> 20));
 }
 
