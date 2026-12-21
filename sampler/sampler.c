@@ -21,7 +21,14 @@
  * (8/24/32-bit, float, other rates) are resampled into memory whole, up to 20 seconds.
  *
  * Parameters: pad1 .. pad16 (triggers; the value is the velocity), kit (0 .. 127, its text the
- * kit's name, which a text sets too: `paramset sampler:kit 808`) and volume. The pads keep their
+ * kit's name, which a text sets too: `paramset sampler:kit 808`) and volume. Each pad has its own
+ * sound, as on an Elektron: `edit` (1..16) picks the pad the others are of, so one set of
+ * controller knobs edits them all: SRC tune (±24 semitones), mode (forward, reverse, loop,
+ * reverse loop), start, end, loop (the loop point; backwards the loop runs from it down to the
+ * start), level; AMP attack, hold (at its top: to the end), decay (at its top: none), pan,
+ * choke (a group: a pad cuts the others in it off); FLTR filter (off, lowpass, bandpass,
+ * highpass), cutoff, reso. They take effect at once; the kit keeps them in its folder's kit.txt,
+ * which the faceplate writes (one line a pad: "pad 2 tune=-12 mode=loop cutoff=800"). The pads keep their
  * names whatever the kit, so one [midimap] serves every kit; a controller's CC (0..127) picks the
  * kit of that number. Sounds still ringing go on when the kit changes.
  *
@@ -50,6 +57,7 @@
  * whole, up to 20 seconds.
  */
 #include <unit_abi.h>
+#include <math.h>
 
 #define FOLDER              "/samples/sampler"
 #define VOLUMES             5               // the SD card, USB sticks 1..4
@@ -77,9 +85,10 @@
 // of it (Instance.seenSounds).
 struct Sound {
     const int16_t * data;
-    uint32_t frames;                    // in memory
+    uint32_t frames;                    // in memory, from headStart
+    uint32_t headStart;                 // the frame data[0] is (a streamed sound's head is at its start point)
     uint32_t totalFrames;               // all of it; more than frames: the rest streams
-    uint32_t tailOffset;                // the file's byte where the streamed part starts
+    uint32_t dataOffset;                // the file's byte where its frames start (streamed sounds)
     volatile int32_t file;              // the stream file id, -1 for none
     uint8_t channels;                   // 1 or 2
     uint8_t used;                       // in soundPool: 0 = free slot
@@ -90,10 +99,40 @@ struct Sound {
     char name[SOUND_NAME_LENGTH];       // the file it came from, for the log
 };
 
+// A pad's sound design, as on an Elektron: SRC (tune, play mode, start, end, loop point,
+// level), AMP (attack, hold, decay, pan), FLTR (type, cutoff, resonance), and a choke group.
+// Kept per kit in its folder's kit.txt (the faceplate writes it, parseSettings reads it).
+enum { MODE_FORWARD, MODE_REVERSE, MODE_LOOP, MODE_REVERSE_LOOP, MODES };
+enum { FILTER_OFF, FILTER_LOWPASS, FILTER_BANDPASS, FILTER_HIGHPASS, FILTERS };
+
+#define HOLD_MAX            2000.0F         // ms; HOLD_MAX itself: hold to the end
+#define DECAY_MAX           5000.0F         // ms; DECAY_MAX itself: no decay
+#define ATTACK_MAX          2000.0F
+#define LEVEL_MIN           -40.0F          // dB
+#define LEVEL_MAX           12.0F
+#define CUTOFF_MIN          20.0F
+#define CUTOFF_MAX          20000.0F
+#define CHOKE_GROUPS        8
+
+struct PadSettings {
+    float tune;                         // semitones, -24..24
+    float start, end, loop;             // 0..1 of the sound; loop: where a loop goes back to
+    float level;                        // dB
+    float attack, hold, decay;          // ms
+    float pan;                          // -1 left .. 1 right
+    float cutoff, resonance;            // Hz, 0..1
+    uint8_t mode, filter, choke;        // MODE_*, FILTER_*, 0 none or 1..CHOKE_GROUPS
+};
+
+static const struct PadSettings DEFAULT_SETTINGS = {
+    .end = 1, .hold = HOLD_MAX, .decay = DECAY_MAX, .cutoff = CUTOFF_MAX,
+};
+
 struct Kit {
     char name[KIT_NAME_LENGTH];         // the folder's
     uint8_t volume;                     // 0 the SD card, 1.. a USB stick
     struct Sound * pads[PADS];          // NULL: an empty pad
+    struct PadSettings settings[PADS];  // (edited live from process(): its own kit's only)
 };
 
 // What process() plays: all kits, replaced as a whole (one pointer) when files change.
@@ -522,15 +561,35 @@ static int16_t toInt16(float x) {
 // Sound memory: allocations are never given back, so sounds no kit holds any more are reused
 // =============================================================================================
 
+#define FIFO_FRAMES         512             // a voice's frames from its stream, read ahead a little
+#define CHOKE_FADE_FRAMES   96              // 2 ms
+
+// A voice: a pad's sound playing. Its play mode, start, end and loop point are taken when it
+// starts; level, pan and filter follow the pad's settings while it plays (as the knobs move).
 struct Voice {
     int active;
     const struct Sound * sound;
-    uint32_t position;          // frames played
-    uint32_t end;               // where it ends: totalFrames, or frames if it got no stream
-    uint32_t age;               // trigger order, for stealing the oldest voice
-    float gain;
-    int32_t stream;             // -1: none
-    uint8_t carry[4];           // the stream's bytes of a frame not whole yet
+    int kit, pad;                       // whose settings it follows
+    struct PadSettings at;              // the settings it started with
+    double position;                    // frames into the sound
+    double step;                        // frames a sample: the tune
+    int reverse, looping;
+    int fadesOut;                       // a streamed sound that got no stream: its head fades out
+    double regionStart, regionEnd, loopPoint;
+    uint32_t age;                       // trigger order, for stealing the oldest voice
+    float velocity;
+    // AMP: attack, hold, decay (samples), the choke's fade
+    uint32_t envTime;
+    int fade;                           // > 0: choked, fading out over this many more samples
+    // FLTR: a state-variable filter per channel, its coefficients for `filterFor`
+    float ic1[2], ic2[2];
+    float a1, a2, a3, k;
+    float filterFor;                    // the cutoff + resonance they are for (0: none yet)
+    // The stream: from the frame fifoStart on, fifoCount frames in fifo
+    int32_t stream;                     // -1: none
+    uint32_t fifoStart, fifoCount;
+    int16_t fifo[FIFO_FRAMES * 2];
+    uint8_t carry[4];                   // the stream's bytes of a frame not whole yet
     uint8_t carried;
 };
 
@@ -540,6 +599,7 @@ struct Instance {
     uint32_t triggerCount;
     float volume;
     int32_t kit;
+    int32_t edit;                       // the pad the editing parameters are of (0..15)
     // What process() let go of (written at the end of each block, read by the main loop): the
     // generation of the kit set it last played, and the newest generation at which no voice
     // was still playing a retired sound.
@@ -662,38 +722,48 @@ static struct Sound * loadWhole(const char * path, const struct Wav * wav) {
                 data[f * channels + c] = (int16_t)(data[f * channels + c] * (float)i / FADE_FRAMES);
             }
         }
-        api->log("Sampler: %s cut to %d s (not a 48 kHz 16-bit WAV, so not streamed)", path, MAX_SECONDS);
+        api->log("Sampler: %s: its first %d s in memory (not a 48 kHz 16-bit WAV, or it loops or plays in reverse)", path, MAX_SECONDS);
     }
     sound->frames = sound->totalFrames = frames;
     sound->channels = channels;
     return sound;
 }
 
-// Its head in memory and the rest streamed: a 48 kHz 16-bit PCM WAV of more than a second.
-// NULL when it can't be (the caller loads it whole then).
-static struct Sound * loadStreamed(const char * path, const struct Wav * wav) {
+// Its head in memory, from the frame `from` (the pad's start), and the rest streamed: a 48 kHz
+// 16-bit PCM WAV of more than a second. NULL when it can't be (the caller loads it whole then).
+static struct Sound * loadStreamed(const char * path, const struct Wav * wav, uint32_t from) {
     int32_t file = api->streamFileOpen(path);
     if (file < 0) {
         return 0;
     }
-    uint32_t bytes = HEAD_FRAMES * wav->blockAlign;
+    if (from >= wav->frames) {
+        from = 0;
+    }
+    uint32_t frames = wav->frames - from < HEAD_FRAMES ? wav->frames - from : HEAD_FRAMES;
+    uint32_t bytes = frames * wav->blockAlign;
     struct Sound * sound = newSound(bytes);
     if (!sound) {
         api->streamFileClose(file);
         api->log("Sampler: skipping %s: out of sample memory (%d MB in all)", path, (int)(MAX_MEMORY >> 20));
         return 0;
     }
-    if (api->readFile(path, wav->dataOffset, (void *)sound->data, bytes) != (int32_t)bytes) {
+    if (api->readFile(path, wav->dataOffset + from * wav->blockAlign, (void *)sound->data, bytes) != (int32_t)bytes) {
         sound->used = 0;
         api->streamFileClose(file);
         return 0;
     }
-    sound->frames = HEAD_FRAMES;
+    sound->frames = frames;
+    sound->headStart = from;
     sound->totalFrames = wav->frames;
     sound->channels = wav->channels;
-    sound->tailOffset = wav->dataOffset + bytes;
+    sound->dataOffset = wav->dataOffset;
     sound->file = file;
     return sound;
+}
+
+// Looping and reverse play jump about in the sound: those are in memory (MAX_SECONDS of it)
+static int needsWhole(const struct PadSettings * s) {
+    return s->mode != MODE_FORWARD;
 }
 
 static int streamable(const struct Wav * wav) {
@@ -701,14 +771,17 @@ static int streamable(const struct Wav * wav) {
            (wav->channels == 1 || wav->channels == 2) && wav->frames > WHOLE_FRAMES;
 }
 
-static struct Sound * loadSound(const char * path, int32_t fileSize, const char * name) {
+static struct Sound * loadSound(const char * path, int32_t fileSize, const char * name, const struct PadSettings * settings) {
     struct Wav wav = {0};
     const char * error = parseWav(path, fileSize, &wav);
     if (error) {
         api->log("Sampler: skipping %s: %s", path, error);
         return 0;
     }
-    struct Sound * sound = streamable(&wav) ? loadStreamed(path, &wav) : 0;
+    struct Sound * sound = 0;
+    if (streamable(&wav) && !needsWhole(settings)) {
+        sound = loadStreamed(path, &wav, (uint32_t)(settings->start * wav.frames));
+    }
     if (!sound) {
         sound = loadWhole(path, &wav);
     }
@@ -719,9 +792,10 @@ static struct Sound * loadSound(const char * path, int32_t fileSize, const char 
 }
 
 // What a file is, to know it again in another kit set without reading it all: its drive, its
-// name, its size and its first bytes (FNV-1a). A kit renamed keeps its sounds; a file written
-// anew is loaded again (filesChanged names it).
-static uint32_t fileKey(const char * path, int volume, const char * name, int32_t size) {
+// name, its size and its first bytes (FNV-1a), and how the pad has it in memory (whole, or the
+// head at which start). A kit renamed keeps its sounds; a file written anew is loaded again
+// (filesChanged names it), and so is one whose pad now starts elsewhere or loops.
+static uint32_t fileKey(const char * path, int volume, const char * name, int32_t size, const struct PadSettings * settings) {
     uint32_t h = 2166136261u;
     h = (h ^ (uint8_t)volume) * 16777619u;
     for (const char * c = name; *c; c++) {
@@ -734,7 +808,208 @@ static uint32_t fileKey(const char * path, int volume, const char * name, int32_
     for (int32_t i = 0; i < n; i++) {
         h = (h ^ readBuffer[i]) * 16777619u;
     }
+    uint32_t layout = needsWhole(settings) ? 0xFFFFFFFFu : (uint32_t)(settings->start * 65536.0F);
+    for (int i = 0; i < 4; i++) {
+        h = (h ^ (uint8_t)(layout >> (8 * i))) * 16777619u;
+    }
     return h ? h : 1;
+}
+
+// =============================================================================================
+// A kit's settings: kit.txt
+//
+//   pad 1 tune=-2 mode=fwd start=0 end=1 loop=0 level=0 attack=0 hold=inf decay=inf pan=0 filter=off cutoff=20000 reso=0 choke=0
+//
+// One line a pad (pads without one, and words left out, are as DEFAULT_SETTINGS); # comments.
+// =============================================================================================
+
+// "/samples/sampler", or "1:/samples/sampler" for stick 1
+static void rootOf(int volume, char * out, size_t size) {
+    size_t n = 0;
+    if (volume) {
+        out[n++] = '0' + volume;
+        out[n++] = ':';
+    }
+    for (const char * s = FOLDER; *s && n + 1 < size; s++) {
+        out[n++] = *s;
+    }
+    out[n] = 0;
+}
+
+static void joinPath(char * out, size_t size, const char * a, const char * b, const char * c) {
+    size_t n = 0;
+    const char * parts[3] = { a, b, c };
+    for (int p = 0; p < 3; p++) {
+        if (!parts[p]) {
+            continue;
+        }
+        if (p > 0 && n + 1 < size) {
+            out[n++] = '/';
+        }
+        for (const char * s = parts[p]; *s && n + 1 < size; s++) {
+            out[n++] = *s;
+        }
+    }
+    out[n] = 0;
+}
+
+static const char * const MODE_NAMES[MODES] = { "fwd", "rev", "loop", "revloop" };
+static const char * const FILTER_NAMES[FILTERS] = { "off", "lp", "bp", "hp" };
+
+static float clampf(float x, float lo, float hi) {
+    return x < lo ? lo : x > hi ? hi : x;
+}
+
+// A number as people write one ("-2", "0.25", "1e3" not); *ok 0 if it isn't one
+static float parseNumber(const char * s, size_t n, int * ok) {
+    float sign = 1, value = 0, scale = 0;
+    size_t i = 0;
+    int digits = 0;
+    if (i < n && (s[i] == '-' || s[i] == '+')) {
+        sign = s[i++] == '-' ? -1 : 1;
+    }
+    for (; i < n; i++) {
+        if (s[i] >= '0' && s[i] <= '9') {
+            digits++;
+            if (scale) {
+                value += (s[i] - '0') * scale;
+                scale *= 0.1F;
+            } else {
+                value = value * 10 + (s[i] - '0');
+            }
+        } else if (s[i] == '.' && !scale) {
+            scale = 0.1F;
+        } else {
+            break;
+        }
+    }
+    *ok = digits > 0 && i == n;
+    return sign * value;
+}
+
+static int wordIs(const char * s, size_t n, const char * word) {
+    size_t i = 0;
+    while (i < n && word[i] && lowerCase(s[i]) == word[i]) {
+        i++;
+    }
+    return i == n && !word[i];
+}
+
+static void sanitize(struct PadSettings * p) {
+    p->tune = clampf(p->tune, -24, 24);
+    p->start = clampf(p->start, 0, 1);
+    p->end = clampf(p->end, 0, 1);
+    p->loop = clampf(p->loop, 0, 1);
+    p->level = clampf(p->level, LEVEL_MIN, LEVEL_MAX);
+    p->attack = clampf(p->attack, 0, ATTACK_MAX);
+    p->hold = clampf(p->hold, 0, HOLD_MAX);
+    p->decay = clampf(p->decay, 0, DECAY_MAX);
+    p->pan = clampf(p->pan, -1, 1);
+    p->cutoff = clampf(p->cutoff, CUTOFF_MIN, CUTOFF_MAX);
+    p->resonance = clampf(p->resonance, 0, 1);
+    if (p->mode >= MODES) p->mode = MODE_FORWARD;
+    if (p->filter >= FILTERS) p->filter = FILTER_OFF;
+    if (p->choke > CHOKE_GROUPS) p->choke = 0;
+}
+
+static void setWord(struct PadSettings * p, const char * key, size_t keyLength, const char * value, size_t valueLength) {
+    int ok = 0;
+    float x = parseNumber(value, valueLength, &ok);
+    int infinite = wordIs(value, valueLength, "inf");
+    if (wordIs(key, keyLength, "mode")) {
+        for (int m = 0; m < MODES; m++) {
+            if (wordIs(value, valueLength, MODE_NAMES[m])) p->mode = (uint8_t)m;
+        }
+    } else if (wordIs(key, keyLength, "filter")) {
+        for (int f = 0; f < FILTERS; f++) {
+            if (wordIs(value, valueLength, FILTER_NAMES[f])) p->filter = (uint8_t)f;
+        }
+    } else if (wordIs(key, keyLength, "hold") && (ok || infinite)) {
+        p->hold = infinite ? HOLD_MAX : x;
+    } else if (wordIs(key, keyLength, "decay") && (ok || infinite)) {
+        p->decay = infinite ? DECAY_MAX : x;
+    } else if (!ok) {
+        return;
+    } else if (wordIs(key, keyLength, "tune")) {
+        p->tune = x;
+    } else if (wordIs(key, keyLength, "start")) {
+        p->start = x;
+    } else if (wordIs(key, keyLength, "end")) {
+        p->end = x;
+    } else if (wordIs(key, keyLength, "loop")) {
+        p->loop = x;
+    } else if (wordIs(key, keyLength, "level")) {
+        p->level = x;
+    } else if (wordIs(key, keyLength, "attack")) {
+        p->attack = x;
+    } else if (wordIs(key, keyLength, "pan")) {
+        p->pan = x;
+    } else if (wordIs(key, keyLength, "cutoff")) {
+        p->cutoff = x;
+    } else if (wordIs(key, keyLength, "reso")) {
+        p->resonance = x;
+    } else if (wordIs(key, keyLength, "choke")) {
+        p->choke = (uint8_t)(x < 0 ? 0 : x);
+    }
+}
+
+static char settingsText[8192];
+
+// The kit's kit.txt into its settings (DEFAULT_SETTINGS without one)
+static void readSettings(struct Kit * kit, const char * folder) {
+    for (int p = 0; p < PADS; p++) {
+        kit->settings[p] = DEFAULT_SETTINGS;
+    }
+    char path[PATH_LENGTH];
+    joinPath(path, sizeof(path), folder, "kit.txt", 0);
+    int32_t n = api->readFile(path, 0, settingsText, sizeof(settingsText) - 1);
+    if (n <= 0) {
+        return;
+    }
+    settingsText[n] = 0;
+    const char * line = settingsText;
+    while (*line) {
+        const char * end = line;
+        while (*end && *end != '\n') {
+            end++;
+        }
+        // "pad <n>" then key=value words
+        const char * c = line;
+        struct PadSettings * pad = 0;
+        while (c < end) {
+            while (c < end && (*c == ' ' || *c == '\t' || *c == '\r')) c++;
+            const char * word = c;
+            while (c < end && *c != ' ' && *c != '\t' && *c != '\r') c++;
+            size_t length = (size_t)(c - word);
+            if (!length || *word == '#') {
+                break;
+            }
+            if (!pad) {
+                if (!wordIs(word, length, "pad")) {
+                    break;
+                }
+                while (c < end && *c == ' ') c++;
+                const char * number = c;
+                while (c < end && *c >= '0' && *c <= '9') c++;
+                int ok;
+                int index = (int)parseNumber(number, (size_t)(c - number), &ok);
+                if (!ok || index < 1 || index > PADS) {
+                    break;
+                }
+                pad = &kit->settings[index - 1];
+                continue;
+            }
+            const char * equals = word;
+            while (equals < c && *equals != '=') equals++;
+            if (equals < c) {
+                setWord(pad, word, (size_t)(equals - word), equals + 1, (size_t)(c - equals - 1));
+            }
+        }
+        if (pad) {
+            sanitize(pad);
+        }
+        line = *end ? end + 1 : end;
+    }
 }
 
 // =============================================================================================
@@ -775,6 +1050,16 @@ static void builtinKit(struct KitSet * set, const struct KitSet * old) {
     for (int k = 0; k < NUM_KIT_SOUNDS && k < PADS; k++) {
         kit->pads[k] = builtinSound(k, old);
     }
+    for (int p = 0; p < PADS; p++) {
+        kit->settings[p] = DEFAULT_SETTINGS;
+        kit->settings[p].choke = (p == OPEN_HAT || p == CLOSED_HAT) ? 1 : 0;   // the hats, as Drums
+    }
+    // (its settings are kept while the unit runs: the built-in kit has no kit.txt)
+    if (old && old->count == 1 && stringsEqual(old->kits[0].name, "Built-in") && !old->kits[0].volume) {
+        for (int p = 0; p < PADS; p++) {
+            kit->settings[p] = old->kits[0].settings[p];
+        }
+    }
     set->count = 1;
 }
 
@@ -785,36 +1070,6 @@ static void builtinKit(struct KitSet * set, const struct KitSet * old) {
 static int isWav(const char * name) {
     size_t n = stringLength(name);
     return n > 4 && name[n - 4] == '.' && lowerCase(name[n - 3]) == 'w' && lowerCase(name[n - 2]) == 'a' && lowerCase(name[n - 1]) == 'v';
-}
-
-// "/samples/sampler", or "1:/samples/sampler" for stick 1
-static void rootOf(int volume, char * out, size_t size) {
-    size_t n = 0;
-    if (volume) {
-        out[n++] = '0' + volume;
-        out[n++] = ':';
-    }
-    for (const char * s = FOLDER; *s && n + 1 < size; s++) {
-        out[n++] = *s;
-    }
-    out[n] = 0;
-}
-
-static void joinPath(char * out, size_t size, const char * a, const char * b, const char * c) {
-    size_t n = 0;
-    const char * parts[3] = { a, b, c };
-    for (int p = 0; p < 3; p++) {
-        if (!parts[p]) {
-            continue;
-        }
-        if (p > 0 && n + 1 < size) {
-            out[n++] = '/';
-        }
-        for (const char * s = parts[p]; *s && n + 1 < size; s++) {
-            out[n++] = *s;
-        }
-    }
-    out[n] = 0;
 }
 
 // "01 Kick.wav", "16-crash.wav", "3_snare.wav" -> its pad (1..16); 0 when it starts otherwise
@@ -869,10 +1124,11 @@ static char kitNames[MAX_KITS][KIT_NAME_LENGTH];
 static char fileNames[MAX_FILES_IN_KIT][KIT_NAME_LENGTH];
 static int32_t fileSizes[MAX_FILES_IN_KIT];
 
-static void scanKit(struct Kit * kit, const struct KitSet * old, const char * changed) {
+static void scanKit(struct Kit * kit, const char * changed) {
     char root[32], folder[PATH_LENGTH];
     rootOf(kit->volume, root, sizeof(root));
     joinPath(folder, sizeof(folder), root, kit->name, 0);
+    readSettings(kit, folder);
     int count = 0;
     UnitDirectoryEntry entry;
     for (uint32_t i = 0; api->readDirectory(folder, i, &entry) == 1; i++) {
@@ -915,9 +1171,10 @@ static void scanKit(struct Kit * kit, const struct KitSet * old, const char * ch
         if (padOf[f] < 1) {
             continue;
         }
+        const struct PadSettings * settings = &kit->settings[padOf[f] - 1];
         char path[PATH_LENGTH];
         joinPath(path, sizeof(path), root, kit->name, fileNames[f]);
-        uint32_t key = fileKey(path, kit->volume, fileNames[f], fileSizes[f]);
+        uint32_t key = fileKey(path, kit->volume, fileNames[f], fileSizes[f], settings);
         struct Sound * s = changed && stringsEqual(changed, path) ? 0 : known(key);
         if (s && s->file >= 0) {
             // The same sound, perhaps at another path (a kit renamed): its stream file again,
@@ -926,7 +1183,7 @@ static void scanKit(struct Kit * kit, const struct KitSet * old, const char * ch
             int32_t before = s->file;
             __atomic_store_n(&s->file, again, __ATOMIC_RELEASE);
             api->streamFileClose(before);
-        } else if (!s && (s = loadSound(path, fileSizes[f], fileNames[f]))) {
+        } else if (!s && (s = loadSound(path, fileSizes[f], fileNames[f], settings))) {
             s->key = key;
         }
         kit->pads[padOf[f] - 1] = s;
@@ -1054,7 +1311,7 @@ static void scan(const char * changed) {
             if (same) {
                 *kit = *same;
             } else {
-                scanKit(kit, old, changed);
+                scanKit(kit, changed);
                 int pads = 0;
                 for (int p = 0; p < PADS; p++) {
                     pads += kit->pads[p] != 0;
@@ -1097,13 +1354,127 @@ static void endVoice(struct Voice * voice) {
     voice->active = 0;
 }
 
+// A frame of the voice's sound: from memory, or from its stream (read ahead into its fifo).
+// 0 when it isn't there: past the end, or the stream hasn't caught up (an underrun).
+static int frameAt(struct Voice * voice, uint32_t index, float * l, float * r) {
+    const struct Sound * sound = voice->sound;
+    int stereo = sound->channels == 2;
+    if (index >= sound->totalFrames) {
+        return 0;
+    }
+    if (index >= sound->headStart && index - sound->headStart < sound->frames) {
+        uint32_t i = index - sound->headStart;
+        *l = stereo ? sound->data[2 * i] : sound->data[i];
+        *r = stereo ? sound->data[2 * i + 1] : *l;
+        return 1;
+    }
+    if (voice->stream < 0 || index < voice->fifoStart) {
+        return 0;
+    }
+    uint32_t frameBytes = stereo ? 4 : 2;
+    uint32_t samples = stereo ? 2 : 1;
+    while (index >= voice->fifoStart + voice->fifoCount) {
+        // Keep the last frame (a slow tune reads it again), read what follows; frames a fast
+        // tune skips go by
+        if (voice->fifoCount) {
+            uint32_t last = voice->fifoCount - 1;
+            for (uint32_t c = 0; c < samples; c++) {
+                voice->fifo[c] = voice->fifo[last * samples + c];
+            }
+            voice->fifoStart += last;
+            voice->fifoCount = 1;
+        }
+        uint8_t * bytes = (uint8_t *)voice->fifo + voice->fifoCount * frameBytes;
+        uint32_t want = (FIFO_FRAMES - voice->fifoCount) * frameBytes;
+        for (uint32_t i = 0; i < voice->carried; i++) {
+            bytes[i] = voice->carry[i];
+        }
+        int32_t got = api->streamRead(voice->stream, bytes + voice->carried, want - voice->carried);
+        if (got < 0) {
+            api->streamStop(voice->stream);
+            voice->stream = -1;         // ended, or its file closed
+            return 0;
+        }
+        uint32_t have = voice->carried + (uint32_t)got;
+        uint32_t frames = have / frameBytes;
+        voice->carried = (uint8_t)(have - frames * frameBytes);
+        for (uint32_t i = 0; i < voice->carried; i++) {
+            voice->carry[i] = bytes[frames * frameBytes + i];
+        }
+        voice->fifoCount += frames;
+        if (!frames) {
+            return 0;                   // the stream hasn't caught up
+        }
+    }
+    uint32_t i = index - voice->fifoStart;
+    *l = stereo ? voice->fifo[2 * i] : voice->fifo[i];
+    *r = stereo ? voice->fifo[2 * i + 1] : *l;
+    return 1;
+}
+
+static const struct PadSettings * liveSettings(const struct KitSet * set, const struct Voice * voice) {
+    return voice->kit < set->count ? &set->kits[voice->kit].settings[voice->pad] : &voice->at;
+}
+
+// The filter's coefficients (TPT state-variable, Zavalishin) for the pad's cutoff and resonance
+static void filterCoefficients(struct Voice * voice, const struct PadSettings * p) {
+    float key = p->cutoff + p->resonance * 0.5F;
+    if (key == voice->filterFor) {
+        return;
+    }
+    voice->filterFor = key;
+    float g = tanf(PI * clampf(p->cutoff, CUTOFF_MIN, SAMPLE_RATE * 0.45F) / SAMPLE_RATE);
+    voice->k = 2.0F - 1.95F * p->resonance;
+    voice->a1 = 1.0F / (1.0F + g * (g + voice->k));
+    voice->a2 = g * voice->a1;
+    voice->a3 = g * voice->a2;
+}
+
+static float filtered(struct Voice * voice, int c, int type, float v0) {
+    float v3 = v0 - voice->ic2[c];
+    float v1 = voice->a1 * voice->ic1[c] + voice->a2 * v3;
+    float v2 = voice->ic2[c] + voice->a2 * voice->ic1[c] + voice->a3 * v3;
+    voice->ic1[c] = 2 * v1 - voice->ic1[c];
+    voice->ic2[c] = 2 * v2 - voice->ic2[c];
+    return type == FILTER_LOWPASS ? v2 : type == FILTER_BANDPASS ? v1 : v0 - voice->k * v1 - v2;
+}
+
+// The envelope's level at the voice's time: attack up, hold, decay down (AMP); -1 once it is over
+static float envelope(const struct Voice * voice) {
+    float t = voice->envTime * (1000.0F / SAMPLE_RATE);         // ms
+    const struct PadSettings * p = &voice->at;
+    if (t < p->attack) {
+        return t / p->attack;
+    }
+    t -= p->attack;
+    if (p->hold >= HOLD_MAX || t < p->hold) {
+        return 1;
+    }
+    t -= p->hold;
+    if (p->decay >= DECAY_MAX) {
+        return 1;
+    }
+    return t < p->decay ? 1 - t / p->decay : -1;
+}
+
 static void trigger(struct Instance * inst, const struct KitSet * set, int pad, uint8_t velocity) {
     if (velocity == 0 || inst->kit >= set->count) {
         return;             // note-on with velocity 0 is a note-off
     }
-    const struct Sound * sound = set->kits[inst->kit].pads[pad];
+    const struct Kit * kit = &set->kits[inst->kit];
+    const struct Sound * sound = kit->pads[pad];
     if (!sound) {
         return;
+    }
+    const struct PadSettings * p = &kit->settings[pad];
+    // Its choke group: the others in it fade out
+    if (p->choke) {
+        for (int v = 0; v < MAX_VOICES; v++) {
+            struct Voice * other = &inst->voices[v];
+            if (other->active && !other->fade && other->at.choke == p->choke) {
+                other->fade = CHOKE_FADE_FRAMES;
+            }
+        }
     }
     struct Voice * target = 0;
     for (int v = 0; v < MAX_VOICES && !target; v++) {
@@ -1121,93 +1492,196 @@ static void trigger(struct Instance * inst, const struct KitSet * set, int pad, 
         }
         endVoice(target);
     }
-    // The rest from its drive, starting now: the head plays meanwhile
-    int32_t stream = -1;
-    int32_t file = __atomic_load_n(&sound->file, __ATOMIC_ACQUIRE);
-    if (sound->totalFrames > sound->frames && file >= 0) {
-        stream = api->streamStart(file, sound->tailOffset);
+    // Where it plays: start to end, forward or back, looping or not. A streamed sound plays
+    // forward (one that loops or plays back is in memory, once its kit.txt says so).
+    double total = sound->totalFrames;
+    double start = p->start * total, end = p->end * total;
+    if (end <= start + 1) {
+        end = start + 1 < total ? start + 1 : total;
     }
-    float v = velocity / 127.0F;
-    *target = (struct Voice) {
-        .active = 1,
-        .sound = sound,
-        .end = stream >= 0 ? sound->totalFrames : sound->frames,
-        .age = ++inst->triggerCount,
-        .gain = v * (0.5F + 0.5F * v),
-        .stream = stream,
-    };
+    int streamed = sound->totalFrames > sound->frames;
+    int mode = streamed ? MODE_FORWARD : p->mode;
+    double loop = p->loop * total;
+    loop = loop < start ? start : loop >= end ? end - 1 : loop;
+    struct Voice * v = target;
+    zero(v, sizeof(*v));
+    v->active = 1;
+    v->sound = sound;
+    v->kit = inst->kit;
+    v->pad = pad;
+    v->at = *p;
+    v->regionStart = start;
+    v->regionEnd = end;
+    v->loopPoint = loop;
+    v->reverse = mode == MODE_REVERSE || mode == MODE_REVERSE_LOOP;
+    v->looping = mode == MODE_LOOP || mode == MODE_REVERSE_LOOP;
+    v->position = v->reverse ? end - 1 : start;
+    v->step = powf(2.0F, p->tune / 12.0F);
+    v->age = ++inst->triggerCount;
+    float vel = velocity / 127.0F;
+    v->velocity = vel * (0.5F + 0.5F * vel);
+    v->stream = -1;
+    // The rest from its drive, starting now: the head plays meanwhile. From the head's end, or
+    // from the start if the head isn't at it (a start moved and not saved yet: a moment late).
+    int32_t file = __atomic_load_n(&sound->file, __ATOMIC_ACQUIRE);
+    if (streamed && file >= 0) {
+        uint32_t from = sound->headStart + sound->frames;
+        uint32_t first = (uint32_t)start;
+        if (first < sound->headStart || first >= from) {
+            from = first;
+        }
+        v->stream = api->streamStart(file, sound->dataOffset + from * (uint32_t)sound->channels * 2);
+        v->fifoStart = from;
+    }
+    if (streamed && v->stream < 0) {
+        // No stream (all in use): the head, fading out at its end
+        double headEnd = sound->headStart + sound->frames;
+        if (v->regionEnd > headEnd) {
+            v->regionEnd = headEnd;
+        }
+        v->fadesOut = 1;
+    }
 }
 
 // Parameter ids: the pads are 1..16
 #define PARAM_VOLUME        1000
 #define PARAM_KIT           1001
+#define PARAM_EDIT          1002
+// The edited pad's settings
+enum {
+    PARAM_TUNE = 1100, PARAM_MODE, PARAM_START, PARAM_END, PARAM_LOOP, PARAM_LEVEL,
+    PARAM_ATTACK, PARAM_HOLD, PARAM_DECAY, PARAM_PAN, PARAM_FILTER, PARAM_CUTOFF, PARAM_RESO, PARAM_CHOKE,
+    PARAM_SETTINGS_END
+};
 
 static void setKit(struct Instance * inst, double value) {
     int k = (int)(value + 0.5);
     inst->kit = k < 0 ? 0 : k >= MAX_KITS ? MAX_KITS - 1 : k;
 }
 
-#define STREAM_STEP 128     // frames read from a stream at a time
+// A setting of the instance's edited pad, in its kit (process(); the faceplate writes kit.txt)
+static void setSetting(struct Instance * inst, const struct KitSet * set, uint32_t id, double value) {
+    if (inst->kit >= set->count) {
+        return;
+    }
+    struct PadSettings * p = (struct PadSettings *)&set->kits[inst->kit].settings[inst->edit];
+    float x = (float)value;
+    switch (id) {
+    case PARAM_TUNE: p->tune = x; break;
+    case PARAM_MODE: p->mode = (uint8_t)(x + 0.5F); break;
+    case PARAM_START: p->start = x; break;
+    case PARAM_END: p->end = x; break;
+    case PARAM_LOOP: p->loop = x; break;
+    case PARAM_LEVEL: p->level = x; break;
+    case PARAM_ATTACK: p->attack = x; break;
+    case PARAM_HOLD: p->hold = x; break;
+    case PARAM_DECAY: p->decay = x; break;
+    case PARAM_PAN: p->pan = x; break;
+    case PARAM_FILTER: p->filter = (uint8_t)(x + 0.5F); break;
+    case PARAM_CUTOFF: p->cutoff = x; break;
+    case PARAM_RESO: p->resonance = x; break;
+    case PARAM_CHOKE: p->choke = (uint8_t)(x + 0.5F); break;
+    }
+    sanitize(p);
+}
 
-// Frames [from, from + n) of the voice's sound into the outputs at `at`: from memory, or the
-// stream. Returns the frames played (fewer: the stream ran dry, or ended).
-static uint32_t render(struct Voice * voice, float * left, float * right, size_t at, uint32_t n, float gainLeft, float gainRight) {
-    const struct Sound * sound = voice->sound;
-    int stereo = sound->channels == 2;
-    if (voice->position < sound->frames) {
-        // From memory; a head whose stream didn't start fades out at its end
-        const int16_t * data = sound->data;
-        uint32_t fadeFrom = voice->end < sound->totalFrames && voice->end > FADE_FRAMES ? voice->end - FADE_FRAMES : voice->end;
-        for (uint32_t i = 0; i < n; i++) {
-            uint32_t p = voice->position + i;
-            float l = stereo ? data[2 * p] : data[p];
-            float r = stereo ? data[2 * p + 1] : l;
-            if (p >= fadeFrom) {
-                float f = (float)(voice->end - p) / FADE_FRAMES;
-                l *= f;
-                r *= f;
+static double getSetting(const struct PadSettings * p, uint32_t id) {
+    switch (id) {
+    case PARAM_TUNE: return p->tune;
+    case PARAM_MODE: return p->mode;
+    case PARAM_START: return p->start;
+    case PARAM_END: return p->end;
+    case PARAM_LOOP: return p->loop;
+    case PARAM_LEVEL: return p->level;
+    case PARAM_ATTACK: return p->attack;
+    case PARAM_HOLD: return p->hold;
+    case PARAM_DECAY: return p->decay;
+    case PARAM_PAN: return p->pan;
+    case PARAM_FILTER: return p->filter;
+    case PARAM_CUTOFF: return p->cutoff;
+    case PARAM_RESO: return p->resonance;
+    case PARAM_CHOKE: return p->choke;
+    }
+    return 0;
+}
+
+// One voice's block: the sound at its tune, between start and end (looping, back to front),
+// through its envelope, filter, level and pan
+static void render(struct Voice * voice, const struct PadSettings * live, float * left, float * right, size_t frameCount, float volume) {
+    float gain = voice->velocity * volume * powf(10.0F, live->level / 20.0F) / 32768.0F;
+    float angle = (live->pan + 1) * (PI / 4);
+    float gainLeft = gain * cosf(angle) * 1.41421356F * voice->sound->gainLeft;
+    float gainRight = gain * sinf(angle) * 1.41421356F * voice->sound->gainRight;
+    int filter = live->filter;
+    if (filter) {
+        filterCoefficients(voice, live);
+    }
+    for (size_t i = 0; i < frameCount; i++) {
+        float env = envelope(voice);
+        if (env < 0) {
+            voice->active = 0;
+            break;
+        }
+        uint32_t index = (uint32_t)voice->position;
+        float frac = (float)(voice->position - index);
+        float l0, r0, l1, r1;
+        if (!frameAt(voice, index, &l0, &r0)) {
+            if (voice->stream >= 0) {
+                break;              // the stream hasn't caught up: the rest of the block comes late
             }
-            left[at + i] += l * gainLeft;
-            right[at + i] += r * gainRight;
+            voice->active = 0;      // the end of what there is
+            break;
         }
-        voice->position += n;
-        return n;
+        if (voice->fadesOut && voice->regionEnd - voice->position < FADE_FRAMES) {
+            env *= (float)((voice->regionEnd - voice->position) / FADE_FRAMES);
+        }
+        if (frac == 0 || !frameAt(voice, index + 1 < voice->sound->totalFrames ? index + 1 : index, &l1, &r1)) {
+            l1 = l0;
+            r1 = r0;
+        }
+        float l = l0 + (l1 - l0) * frac;
+        float r = r0 + (r1 - r0) * frac;
+        if (filter) {
+            l = filtered(voice, 0, filter, l);
+            r = filtered(voice, 1, filter, r);
+        }
+        if (voice->fade) {
+            env *= (float)voice->fade / CHOKE_FADE_FRAMES;
+            if (--voice->fade == 0) {
+                voice->active = 0;
+            }
+        }
+        left[i] += l * env * gainLeft;
+        right[i] += r * env * gainRight;
+        voice->envTime++;
+        if (!voice->active) {
+            break;
+        }
+        // On to the next frame: at the region's end, round again or done
+        if (!voice->reverse) {
+            voice->position += voice->step;
+            if (voice->position >= voice->regionEnd) {
+                if (!voice->looping) {
+                    voice->active = 0;
+                    break;
+                }
+                voice->position = voice->loopPoint + (voice->position - voice->regionEnd);
+            }
+        } else {
+            voice->position -= voice->step;
+            if (voice->position < voice->regionStart) {
+                if (!voice->looping) {
+                    voice->active = 0;
+                    break;
+                }
+                // backwards, the loop is from the loop point down to the start
+                voice->position = voice->loopPoint - (voice->regionStart - voice->position);
+                if (voice->position < voice->regionStart) {
+                    voice->position = voice->loopPoint;
+                }
+            }
+        }
     }
-    // From the stream: whole frames, a frame's bytes split between two reads carried over
-    uint32_t frameBytes = stereo ? 4 : 2;
-    uint8_t bytes[STREAM_STEP * 4] __attribute__((aligned(4)));
-    uint32_t done = 0;
-    while (done < n) {
-        uint32_t want = n - done < STREAM_STEP ? n - done : STREAM_STEP;
-        uint32_t have = voice->carried;
-        for (uint32_t i = 0; i < have; i++) {
-            bytes[i] = voice->carry[i];
-        }
-        int32_t got = api->streamRead(voice->stream, bytes + have, want * frameBytes - have);
-        if (got < 0) {
-            voice->end = voice->position;           // ended, or its file closed
-            return done;
-        }
-        have += (uint32_t)got;
-        uint32_t frames = have / frameBytes;
-        voice->carried = (uint8_t)(have - frames * frameBytes);
-        for (uint32_t i = 0; i < voice->carried; i++) {
-            voice->carry[i] = bytes[frames * frameBytes + i];
-        }
-        const int16_t * data = (const int16_t *)bytes;
-        for (uint32_t i = 0; i < frames; i++) {
-            float l = stereo ? data[2 * i] : data[i];
-            float r = stereo ? data[2 * i + 1] : l;
-            left[at + done + i] += l * gainLeft;
-            right[at + done + i] += r * gainRight;
-        }
-        done += frames;
-        voice->position += frames;
-        if (frames < want) {
-            break;                                  // ran dry: the rest comes late
-        }
-    }
-    return done;
 }
 
 static void process(void * instance, UnitProcessHost * host,
@@ -1228,6 +1702,11 @@ static void process(void * instance, UnitProcessHost * host,
             inst->volume = paramEvents[c].value;
         } else if (id == PARAM_KIT) {
             setKit(inst, paramEvents[c].value);
+        } else if (id == PARAM_EDIT) {
+            int e = (int)(paramEvents[c].value + 0.5) - 1;
+            inst->edit = e < 0 ? 0 : e >= PADS ? PADS - 1 : e;
+        } else if (id >= PARAM_TUNE && id < PARAM_SETTINGS_END) {
+            setSetting(inst, set, id, paramEvents[c].value);
         }
     }
     // MIDI routed to the unit: notes from FIRST_NOTE play the pads, a program change picks the kit
@@ -1243,34 +1722,16 @@ static void process(void * instance, UnitProcessHost * host,
 
     float * left = outSamples[0];
     float * right = outSamples[1];
-    const float toFloat = inst->volume / 32768.0F;
     int playingRetired = 0;
     for (int v = 0; v < MAX_VOICES; v++) {
         struct Voice * voice = &inst->voices[v];
         if (!voice->active) {
             continue;
         }
-        const struct Sound * sound = voice->sound;
-        float gainLeft = voice->gain * sound->gainLeft * toFloat;
-        float gainRight = voice->gain * sound->gainRight * toFloat;
-        size_t at = 0;
-        while (at < frameCount && voice->position < voice->end) {
-            uint32_t n = (uint32_t)(frameCount - at);
-            if (voice->position < sound->frames && voice->position + n > sound->frames) {
-                n = sound->frames - voice->position;        // the head's end, then the stream
-            }
-            if (voice->position + n > voice->end) {
-                n = voice->end - voice->position;
-            }
-            uint32_t played = render(voice, left, right, at, n, gainLeft, gainRight);
-            at += played;
-            if (played < n) {
-                break;                                      // the stream ran dry, or ended
-            }
-        }
-        if (voice->position >= voice->end) {
+        render(voice, liveSettings(set, voice), left, right, frameCount, inst->volume);
+        if (!voice->active) {
             endVoice(voice);
-        } else if (__atomic_load_n(&sound->retiredAt, __ATOMIC_RELAXED)) {
+        } else if (__atomic_load_n(&voice->sound->retiredAt, __ATOMIC_RELAXED)) {
             playingRetired = 1;     // its memory stays until it has rung out
         }
     }
@@ -1287,12 +1748,15 @@ static void process(void * instance, UnitProcessHost * host,
 static void * createInstance(void) {
     for (int i = 0; i < MAX_INSTANCES; i++) {
         if (!instances[i].active) {
-            instances[i] = (struct Instance) { .volume = 0.8F, .seenSet = generation, .seenSounds = generation };
+            struct Instance * inst = &instances[i];
+            zero(inst, sizeof(*inst));
+            inst->volume = 0.8F;
+            inst->seenSet = inst->seenSounds = generation;
             for (int v = 0; v < MAX_VOICES; v++) {
-                instances[i].voices[v].stream = -1;
+                inst->voices[v].stream = -1;
             }
-            __atomic_store_n(&instances[i].active, 1, __ATOMIC_RELEASE);
-            return &instances[i];
+            __atomic_store_n(&inst->active, 1, __ATOMIC_RELEASE);
+            return inst;
         }
     }
     api->log("Sampler: no free instances (max %d)", MAX_INSTANCES);
@@ -1311,7 +1775,33 @@ static void releaseInstance(void * instance) {
 
 static uint32_t getNumInputs(void) { return 0; }
 static uint32_t getNumOutputs(void) { return 2; }
-static uint32_t getParamCount(void) { return PADS + 2; }    // the pads, kit, volume
+
+// The edited pad's settings as parameters: name, module (the Elektron page), range, flags
+static const struct {
+    uint32_t id;
+    const char * name;
+    const char * module;
+    float min, max;
+    uint32_t flags;
+} SETTING_PARAMS[] = {
+    { PARAM_TUNE,   "tune",    "src",  -24, 24, UNIT_PARAM_IS_STEPPED },
+    { PARAM_MODE,   "mode",    "src",  0, MODES - 1, UNIT_PARAM_IS_STEPPED | UNIT_PARAM_IS_ENUM },
+    { PARAM_START,  "start",   "src",  0, 1, 0 },
+    { PARAM_END,    "end",     "src",  0, 1, 0 },
+    { PARAM_LOOP,   "loop",    "src",  0, 1, 0 },
+    { PARAM_LEVEL,  "level",   "src",  LEVEL_MIN, LEVEL_MAX, 0 },
+    { PARAM_ATTACK, "attack",  "amp",  0, ATTACK_MAX, 0 },
+    { PARAM_HOLD,   "hold",    "amp",  0, HOLD_MAX, 0 },
+    { PARAM_DECAY,  "decay",   "amp",  0, DECAY_MAX, 0 },
+    { PARAM_PAN,    "pan",     "amp",  -1, 1, 0 },
+    { PARAM_FILTER, "filter",  "fltr", 0, FILTERS - 1, UNIT_PARAM_IS_STEPPED | UNIT_PARAM_IS_ENUM },
+    { PARAM_CUTOFF, "cutoff",  "fltr", CUTOFF_MIN, CUTOFF_MAX, 0 },
+    { PARAM_RESO,   "reso",    "fltr", 0, 1, 0 },
+    { PARAM_CHOKE,  "choke",   "amp",  0, CHOKE_GROUPS, UNIT_PARAM_IS_STEPPED },
+};
+#define SETTING_COUNT   (sizeof(SETTING_PARAMS) / sizeof(SETTING_PARAMS[0]))
+
+static uint32_t getParamCount(void) { return PADS + 3 + SETTING_COUNT; }   // pads, kit, volume, edit, settings
 
 static int getParamInfo(uint32_t index, UnitParamInfo * info) {
     if (index < PADS) {
@@ -1354,6 +1844,31 @@ static int getParamInfo(uint32_t index, UnitParamInfo * info) {
         };
         return 1;
     }
+    if (index == PADS + 2) {
+        *info = (UnitParamInfo) {
+            .id = PARAM_EDIT,
+            .flags = UNIT_PARAM_IS_STEPPED,
+            .name = "edit",
+            .module = "src",
+            .minValue = 1,
+            .maxValue = PADS,
+            .defaultValue = 1,
+        };
+        return 1;
+    }
+    uint32_t s = index - (PADS + 3);
+    if (s < SETTING_COUNT) {
+        *info = (UnitParamInfo) {
+            .id = SETTING_PARAMS[s].id,
+            .flags = SETTING_PARAMS[s].flags | UNIT_PARAM_IS_AUTOMATABLE,
+            .minValue = SETTING_PARAMS[s].min,
+            .maxValue = SETTING_PARAMS[s].max,
+            .defaultValue = getSetting(&DEFAULT_SETTINGS, SETTING_PARAMS[s].id),
+        };
+        copyString(info->name, SETTING_PARAMS[s].name, sizeof(info->name));
+        copyString(info->module, SETTING_PARAMS[s].module, sizeof(info->module));
+        return 1;
+    }
     return 0;
 }
 
@@ -1363,6 +1878,11 @@ static int getParamValue(void * instance, uint32_t id, double * value) {
         *value = inst->volume;
     } else if (id == PARAM_KIT) {
         *value = inst->kit;
+    } else if (id == PARAM_EDIT) {
+        *value = inst->edit + 1;
+    } else if (id >= PARAM_TUNE && id < PARAM_SETTINGS_END) {
+        const struct KitSet * set = current;
+        *value = getSetting(set && inst->kit < set->count ? &set->kits[inst->kit].settings[inst->edit] : &DEFAULT_SETTINGS, id);
     } else {
         return 0;           // the pads are triggers
     }
@@ -1382,12 +1902,52 @@ static void kitText(const struct Kit * kit, char * text, uint32_t size) {
     }
 }
 
-// The kit's name ("808"), "-" for a number with no kit; volume in %
+// Writes "<sign><int>.<decimals><unit>" (no printf in units)
+static void formatNumber(char * text, uint32_t size, double value, int decimals, int plus, const char * unit) {
+    char buffer[40];
+    size_t n = 0;
+    if (value < 0) {
+        buffer[n++] = '-';
+        value = -value;
+    } else if (plus && value > 0) {
+        buffer[n++] = '+';
+    }
+    double scale = 1;
+    for (int d = 0; d < decimals; d++) {
+        scale *= 10;
+    }
+    uint64_t whole = (uint64_t)(value * scale + 0.5);
+    uint64_t integer = whole / (uint64_t)scale, fraction = whole % (uint64_t)scale;
+    char digits[24];
+    int k = 0;
+    do {
+        digits[k++] = (char)('0' + integer % 10);
+        integer /= 10;
+    } while (integer);
+    while (k) {
+        buffer[n++] = digits[--k];
+    }
+    if (decimals) {
+        buffer[n++] = '.';
+        for (int d = decimals - 1; d >= 0; d--) {
+            uint64_t div = 1;
+            for (int j = 0; j < d; j++) div *= 10;
+            buffer[n++] = (char)('0' + fraction / div % 10);
+        }
+    }
+    for (const char * u = unit; *u && n + 1 < sizeof(buffer); u++) {
+        buffer[n++] = *u;
+    }
+    buffer[n] = 0;
+    copyString(text, buffer, size);
+}
+
 static int paramValueToText(uint32_t id, double value, char * text, uint32_t size) {
-    if (size < 8) {
+    if (size < 12) {
         return 0;
     }
-    if (id == PARAM_KIT) {
+    switch (id) {
+    case PARAM_KIT: {
         const struct KitSet * set = current;
         int k = (int)(value + 0.5);
         if (set && k >= 0 && k < set->count) {
@@ -1397,23 +1957,70 @@ static int paramValueToText(uint32_t id, double value, char * text, uint32_t siz
         }
         return 1;
     }
-    if (id == PARAM_VOLUME) {
-        int percent = (int)(value * 100 + 0.5);
-        char * t = text;
-        if (percent >= 100) *t++ = '0' + percent / 100;
-        if (percent >= 10) *t++ = '0' + percent / 10 % 10;
-        *t++ = '0' + percent % 10;
-        *t++ = ' ';
-        *t++ = '%';
-        *t = 0;
+    case PARAM_VOLUME: formatNumber(text, size, value * 100, 0, 0, " %"); return 1;
+    case PARAM_EDIT: formatNumber(text, size, value, 0, 0, ""); return 1;
+    case PARAM_TUNE: formatNumber(text, size, value, 0, 1, " st"); return 1;
+    case PARAM_MODE: {
+        static const char * const names[MODES] = { "forward", "reverse", "loop", "reverse loop" };
+        int m = (int)(value + 0.5);
+        copyString(text, m >= 0 && m < MODES ? names[m] : "-", size);
+        return 1;
+    }
+    case PARAM_START: case PARAM_END: case PARAM_LOOP: formatNumber(text, size, value * 100, 1, 0, " %"); return 1;
+    case PARAM_LEVEL:
+        if (value <= LEVEL_MIN) {
+            copyString(text, "-inf dB", size);
+        } else {
+            formatNumber(text, size, value, 1, 1, " dB");
+        }
+        return 1;
+    case PARAM_ATTACK: formatNumber(text, size, value, 0, 0, " ms"); return 1;
+    case PARAM_HOLD:
+        if (value >= HOLD_MAX) copyString(text, "to the end", size); else formatNumber(text, size, value, 0, 0, " ms");
+        return 1;
+    case PARAM_DECAY:
+        if (value >= DECAY_MAX) copyString(text, "none", size); else formatNumber(text, size, value, 0, 0, " ms");
+        return 1;
+    case PARAM_PAN:
+        if (value > -0.005 && value < 0.005) {
+            copyString(text, "center", size);
+        } else {
+            formatNumber(text, size, (value < 0 ? -value : value) * 100, 0, 0, value < 0 ? " L" : " R");
+        }
+        return 1;
+    case PARAM_FILTER: {
+        static const char * const names[FILTERS] = { "off", "lowpass", "bandpass", "highpass" };
+        int f = (int)(value + 0.5);
+        copyString(text, f >= 0 && f < FILTERS ? names[f] : "-", size);
+        return 1;
+    }
+    case PARAM_CUTOFF:
+        if (value >= 1000) formatNumber(text, size, value / 1000, 2, 0, " kHz"); else formatNumber(text, size, value, 0, 0, " Hz");
+        return 1;
+    case PARAM_RESO: formatNumber(text, size, value * 100, 0, 0, " %"); return 1;
+    case PARAM_CHOKE:
+        if (value < 0.5) copyString(text, "none", size); else formatNumber(text, size, value, 0, 0, "");
         return 1;
     }
     return 0;
 }
 
-// A kit by its name (any case; "Strings (USB 1)" too, else the first of that name); numbers
-// are the firmware's to parse
+// A kit by its name (any case; "Strings (USB 1)" too, else the first of that name), a play mode
+// or filter by its name; numbers are the firmware's to parse
 static int paramTextToValue(uint32_t id, const char * text, double * value) {
+    if (id == PARAM_MODE || id == PARAM_FILTER) {
+        static const char * const modes[MODES] = { "forward", "reverse", "loop", "reverse loop" };
+        static const char * const filters[FILTERS] = { "off", "lowpass", "bandpass", "highpass" };
+        int count = id == PARAM_MODE ? MODES : FILTERS;
+        for (int i = 0; i < count; i++) {
+            if (namesEqual(text, id == PARAM_MODE ? modes[i] : filters[i]) ||
+                    namesEqual(text, id == PARAM_MODE ? MODE_NAMES[i] : FILTER_NAMES[i])) {
+                *value = i;
+                return 1;
+            }
+        }
+        return 0;
+    }
     const struct KitSet * set = current;
     if (id != PARAM_KIT || !set) {
         return 0;
@@ -1444,7 +2051,7 @@ static const UnitPlugin plugin = {
     .size = sizeof(UnitPlugin),
     .name = "Sampler",
     .vendor = "metalhead",
-    .version = "2.0",
+    .version = "2.1",
     .description = "Sixteen pads playing kits of samples of any length from the SD card or USB sticks",
     .createInstance = createInstance,
     .releaseInstance = releaseInstance,

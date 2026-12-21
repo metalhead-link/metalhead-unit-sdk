@@ -61,7 +61,7 @@ upload either the bundle or the separate files, not both (a plugin name can only
 | `doc/unit-abi-overview.pdf` | printable ABI overview; regenerate with `tools/abi_overview.py` (needs reportlab) |
 | `vumeter/` | example: level meters on a Launchpad Mini MK3 |
 | `drums/` | example: drum sampler playing WAV files from `/samples/drums` (built-in kit as fallback) |
-| `sampler/` | sixteen pads playing up to 128 kits (folders of `/samples/sampler` on the SD card or USB sticks), the kit a parameter; sounds of any length, their first 200 ms in memory and the rest streamed (the Raspberry Pi; left out of the BBB build); its faceplate uploads kits from the computer (`filesChanged`, `metalhead.files`, streams) |
+| `sampler/` | sixteen pads playing up to 128 kits (folders of `/samples/sampler` on the SD card or USB sticks), the kit a parameter; sounds of any length, their first 200 ms in memory and the rest streamed (the Raspberry Pi; left out of the BBB build); per-pad tune, play mode, start/end/loop, envelope, pan, filter and choke groups, kept in each kit's `kit.txt`; its faceplate uploads kits from the computer and edits the pads (`filesChanged`, `metalhead.files`, streams) |
 | `yafr/` | example: plate-style reverb, mono in / stereo out (port of the old built-in YAFR plugin) |
 | `clipgrid/` | Ableton-style clip launcher on a Launchpad Mini MK3: 8 tracks × 7 clips, after-the-fact capture; reads the Launchpad through `midiIn` (config in `clipgrid/clipgrid.txt`) |
 | `stock/` | all four examples in one unit file |

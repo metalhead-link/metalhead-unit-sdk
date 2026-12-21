@@ -74,6 +74,19 @@
   .progress i { display: block; height: 100%; width: 0; background: var(--mint); transition: width .15s; }
   .progress[hidden] { display: none; }
   input[type="file"] { display: none; }
+  .sound { margin-top: 12px; border-top: 1px solid var(--edge); padding-top: 12px; }
+  .sound[hidden] { display: none; }
+  .soundhead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 10px; }
+  .padtitle { font: 600 14px var(--ui); color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
+  .pages { margin-left: auto; }
+  .saved { color: var(--muted); font-size: 11px; min-width: 60px; text-align: right; }
+  .page { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px 8px; }
+  .page[hidden] { display: none; }
+  .page mh-knob { flex: none; width: 76px; }
+  .page mh-knob svg { max-width: 52px; }
+  .modes { display: flex; flex-direction: column; gap: 6px; align-self: center; }
+  .note { margin: 10px 0 0; color: var(--muted); font-size: 11px; }
+  .pad.selected { box-shadow: 0 0 0 2px var(--ink), 0 3px 8px rgba(0,0,0,.45); }
   .drive { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
   .drive select { font: 600 12px var(--ui); color: var(--ink); background: var(--panel); border: 1px solid var(--edge);
     border-radius: 7px; padding: 6px 8px; min-height: 32px; }
@@ -105,6 +118,40 @@
   </div>
   <div class="pads" id="pads" role="group" aria-label="Pads"></div>
   <p class="hint" id="hint"></p>
+
+  <div class="sound" id="sound" hidden>
+    <div class="soundhead">
+      <span class="mh-label">Sound of</span>
+      <span class="padtitle" id="padtitle">Pad 1</span>
+      <div class="seg pages" role="tablist" aria-label="Page">
+        <button type="button" class="btn" data-page="src" aria-pressed="true">SRC</button>
+        <button type="button" class="btn" data-page="amp" aria-pressed="false">AMP</button>
+        <button type="button" class="btn" data-page="fltr" aria-pressed="false">FLTR</button>
+      </div>
+      <span class="saved" id="saved"></span>
+    </div>
+    <div class="page" data-page="src">
+      <mh-knob param="tune" label="Tune"></mh-knob>
+      <mh-knob param="start" label="Start" format="percent" accent="sunny"></mh-knob>
+      <mh-knob param="end" label="End" format="percent" accent="sunny"></mh-knob>
+      <mh-knob param="loop" label="Loop" format="percent" accent="sunny"></mh-knob>
+      <mh-knob param="level" label="Level"></mh-knob>
+      <div class="modes"><span class="mh-label">Play</span><mh-select param="mode" labels="Fwd,Rev,Loop,Rev loop"></mh-select></div>
+    </div>
+    <div class="page" data-page="amp" hidden>
+      <mh-knob param="attack" label="Attack" accent="coral"></mh-knob>
+      <mh-knob param="hold" label="Hold" accent="coral"></mh-knob>
+      <mh-knob param="decay" label="Decay" accent="coral"></mh-knob>
+      <mh-knob param="pan" label="Pan"></mh-knob>
+      <mh-knob param="choke" label="Choke"></mh-knob>
+    </div>
+    <div class="page" data-page="fltr" hidden>
+      <div class="modes"><span class="mh-label">Filter</span><mh-select param="filter" labels="Off,LP,BP,HP" accent="blue"></mh-select></div>
+      <mh-knob param="cutoff" label="Cutoff" taper="log" accent="blue"></mh-knob>
+      <mh-knob param="reso" label="Reso" format="percent" accent="blue"></mh-knob>
+    </div>
+    <p class="note" id="soundnote">Tap a pad to edit it. Long sounds stream; one that loops or plays in reverse is kept in memory, its first 20 seconds.</p>
+  </div>
 
   <div class="edit" id="edit" hidden>
     <div class="drop" id="drop">
@@ -259,7 +306,10 @@ function showPads() {
     pad.querySelector('.name').textContent = name || (editing ? 'Drop a sample' : '—');
     pad.style.setProperty('--c', name ? colorOf(name) : 'var(--muted)');
     pad.setAttribute('aria-label', `Pad ${i + 1}${name ? ': ' + name : ', empty'}`);
+    pad.classList.toggle('selected', editing && i === editPad());
   }
+  const name = padName(editPad());
+  $('padtitle').textContent = `Pad ${editPad() + 1}${name ? ' · ' + name : ''}`;
 }
 
 function build() {
@@ -296,6 +346,7 @@ function build() {
       const v = byHeight ? Math.max(0.2, Math.min(1, 1 - (e.clientY - r.top) / r.height * 0.8)) : 1;
       pad.classList.add('down');
       hit(i, v);
+      if (editing) selectPad(i);
     });
     const up = () => pad.classList.remove('down');
     pad.addEventListener('pointerup', up);
@@ -360,6 +411,7 @@ async function refresh() {
     status(e.message, true);
   }
   showKit();
+  loadModel();
 }
 
 // Runs one change to the card; the unit loads it by itself (filesChanged)
@@ -660,12 +712,112 @@ function disarm() {
 
 function setEditing(on) {
   editing = on;
-  $('edit').hidden = !on;
+  $('edit').hidden = !on || !haveFiles;
+  $('sound').hidden = !on;
   $('editbtn').setAttribute('aria-pressed', String(on));
   $('panel').classList.toggle('editing', on);
   showPads();
 }
 $('editbtn').addEventListener('click', () => setEditing(!editing));
+
+// --- A pad's sound (SRC, AMP, FLTR): the unit's edit parameters, kept in the kit's kit.txt ----
+
+// The settings, as kit.txt names them (the unit's parseSettings), and their defaults
+const SETTINGS = {
+  tune: { key: 'tune', def: 0 }, mode: { key: 'mode', def: 0, names: ['fwd', 'rev', 'loop', 'revloop'] },
+  start: { key: 'start', def: 0 }, end: { key: 'end', def: 1 }, loop: { key: 'loop', def: 0 }, level: { key: 'level', def: 0 },
+  attack: { key: 'attack', def: 0 }, hold: { key: 'hold', def: 2000, inf: 2000 }, decay: { key: 'decay', def: 5000, inf: 5000 },
+  pan: { key: 'pan', def: 0 }, filter: { key: 'filter', def: 0, names: ['off', 'lp', 'bp', 'hp'] },
+  cutoff: { key: 'cutoff', def: 20000 }, reso: { key: 'reso', def: 0 }, choke: { key: 'choke', def: 0 },
+};
+let model = null;               // { path, pads: [ {param: value} x16 ] } of the current kit
+let saveTimer = null;
+let editChangedAt = 0;
+const editPad = () => Math.max(0, Math.min(PADS - 1, Math.round(MH.value('edit')) - 1));
+
+function selectPad(i) {
+  if (i === editPad()) return;
+  editChangedAt = performance.now();
+  MH.set('edit', i + 1);
+  showPads();
+}
+
+function parseKitText(text) {
+  const pads = Array.from({ length: PADS }, () => ({}));
+  for (const line of (text || '').split('\n')) {
+    const m = /^\s*pad\s+(\d+)\s+(.*)$/i.exec(line);
+    if (!m || +m[1] < 1 || +m[1] > PADS) continue;
+    for (const word of m[2].split(/\s+/)) {
+      const [k, v] = word.split('=');
+      const name = Object.keys(SETTINGS).find((n) => SETTINGS[n].key === k?.toLowerCase());
+      if (!name || v === undefined) continue;
+      const s = SETTINGS[name];
+      const value = s.names ? s.names.indexOf(v.toLowerCase()) : v === 'inf' ? s.inf : +v;
+      if (s.names ? value >= 0 : Number.isFinite(value)) pads[+m[1] - 1][name] = value;
+    }
+  }
+  return pads;
+}
+
+function kitText(pads) {
+  const lines = ['# Sampler kit settings, a line a pad (the faceplate writes this; sampler.c reads it)'];
+  pads.forEach((pad, i) => {
+    const words = Object.entries(SETTINGS).filter(([name, s]) => pad[name] !== undefined && Math.abs(pad[name] - s.def) > 1e-6)
+      .map(([name, s]) => `${s.key}=${s.names ? s.names[Math.round(pad[name])] : s.inf !== undefined && pad[name] >= s.inf ? 'inf' : +pad[name].toFixed(4)}`);
+    if (words.length) lines.push(`pad ${i + 1} ${words.join(' ')}`);
+  });
+  return lines.join('\n') + '\n';
+}
+
+// The current kit's kit.txt, once per kit (the built-in kit has none: its edits stay live)
+async function loadModel() {
+  const kit = currentKit();
+  if (!haveFiles || !kit || model?.path === kit.path) return;
+  const path = kit.path;
+  model = { path, pads: Array.from({ length: PADS }, () => ({})) };
+  try {
+    const text = await mh.files.read(`${path}/kit.txt`);
+    if (model?.path === path) model.pads = parseKitText(text);
+  } catch (e) {
+    $('saved').textContent = 'not read';
+  }
+}
+
+// A setting of the edited pad changed (this faceplate's knob, or a controller's): into the
+// model, and kit.txt a moment later. Not in the second after the pad changed, when the
+// values reported may still be the previous pad's.
+function settingChanged(name, value, remote) {
+  if (!SETTINGS[name] || !model || !haveFiles) return;
+  const kit = currentKit();
+  if (!kit || kit.path !== model.path) return;
+  if (remote && performance.now() - editChangedAt < 1200) return;
+  const pad = model.pads[editPad()];
+  if (pad[name] === value || (pad[name] === undefined && value === SETTINGS[name].def)) return;
+  pad[name] = value;
+  $('saved').textContent = 'changed';
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(save, 700);
+}
+
+async function save() {
+  if (!model) return;
+  const { path, pads } = model;
+  try {
+    await mh.files.put(`${path}/kit.txt`, new TextEncoder().encode(kitText(pads)));
+    if (model?.path === path) $('saved').textContent = 'saved';
+  } catch (e) {
+    $('saved').textContent = 'not saved';
+    status(`Saving the sound settings: ${e.message}`, true);
+  }
+}
+
+for (const b of document.querySelectorAll('.pages .btn')) {
+  b.addEventListener('click', () => {
+    for (const o of document.querySelectorAll('.pages .btn')) o.setAttribute('aria-pressed', String(o === b));
+    for (const page of document.querySelectorAll('.page')) page.hidden = page.dataset.page !== b.dataset.page;
+  });
+}
+mh.on('param', (name, { value, remote }) => settingChanged(name, value, remote));
 
 // --- Kits, keys, velocity ---------------------------------------------------------------------
 
@@ -689,13 +841,16 @@ for (const [id, on] of [['vel-full', false], ['vel-height', true]]) {
   });
 }
 
-MH.onChange((name) => { if (!name || name === 'kit') showKit(); });
+MH.onChange((name) => {
+  if (!name || name === 'kit') { editChangedAt = performance.now(); showKit(); loadModel(); }
+  if (name === 'edit') showPads();
+});
 const showState = (enabled) => { $('panel').classList.toggle('off', !enabled); showKit(); };
 mh.on('state', ({ enabled }) => { showState(enabled); if (enabled) refresh(); });
 build();
 mh.ready.then((info) => {
   haveFiles = !!mh.files?.available;
-  $('editbtn').hidden = !haveFiles;
+  $('editbtn').hidden = false;      // the sound's settings: everywhere; the kit's files: with a device
   $('hint').textContent = haveFiles
     ? (matchMedia('(pointer: coarse)').matches ? '' : 'Keys: Z X C V, A S D F, Q W E R, 1 2 3 4 (bottom row first); [ and ] change the kit.')
     : (info.demo ? '' : 'Making kits here needs configui connected to the metalhead, and firmware that keeps samples for faceplates.');

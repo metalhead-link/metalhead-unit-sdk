@@ -91,6 +91,7 @@ without a device, and in configui from before it):
 metalhead.files.available                       // true where the page offers them
 await metalhead.files.list()                    // [{ path: '808/01 Kick.wav', size, dir }], folders too;
                                                 // its .drives: the USB sticks there ([1])
+await metalhead.files.read('808/kit.txt')       // a .txt file (up to 16 KB) as text, or null
 await metalhead.files.put('808/01 Kick.wav', arrayBufferOrBlob, (fraction) => {})   // replaces it
 await metalhead.files.remove('808')             // a file, or a folder with its files
 await metalhead.files.rename('808', 'TR-808')   // a folder, or a file (into another folder too)
