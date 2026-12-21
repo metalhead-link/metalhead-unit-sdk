@@ -844,6 +844,7 @@ static int getParamValue(void * instance, uint32_t id, double * value) {
 static const UnitPlugin plugin = {
     .size = sizeof(UnitPlugin),
     .name = "Drums",
+    .id = "link.metalhead.drums",
     .vendor = "metalhead",
     .version = "1.1",
     .description = "Drum sampler playing the WAV files in /samples/drums",

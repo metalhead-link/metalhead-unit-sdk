@@ -170,6 +170,7 @@ static void process(void * instance, UnitProcessHost * host,
 static const UnitPlugin plugin = {
     .size = sizeof(UnitPlugin),
     .name = "VUMeter",
+    .id = "link.metalhead.vumeter",
     .vendor = "metalhead",
     .version = "1.0",
     .description = "Level meters for eight inputs on a Launchpad Mini MK3",

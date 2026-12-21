@@ -126,6 +126,8 @@ int main(void) {
         }
         printf("%s\n{\"name\":", p ? "," : "");
         string(plugin->name);
+        fputs(",\"id\":", stdout);
+        string(UNIT_PLUGIN_ID(plugin));
         fputs(",\"vendor\":", stdout);
         string(plugin->vendor);
         fputs(",\"version\":", stdout);

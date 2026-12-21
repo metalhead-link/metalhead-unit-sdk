@@ -311,6 +311,9 @@ static int paramValueToText(uint32_t id, double value, char * text, uint32_t siz
 static const UnitPlugin plugin = {
     .size = sizeof(UnitPlugin),
     .name = "Synth",
+    // What it is, everywhere: a reverse domain name of yours (unit_abi.h). Without one, no other
+    // plugin called Synth can be loaded next to it.
+    .id = "com.example.synth",
     .vendor = "metalhead",
     .version = "1.0",
     .description = "Polyphonic synthesizer: four waveforms, resonant low-pass, envelopes",

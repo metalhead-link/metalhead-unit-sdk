@@ -28,6 +28,7 @@ def main():
     ap.add_argument('name')
     ap.add_argument('--description')
     ap.add_argument('--vendor')
+    ap.add_argument('--id', help='its plugin id, a reverse domain name of yours (default com.example.<name>)')
     args = ap.parse_args()
     name = args.name
     if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,30}', name):
@@ -55,6 +56,10 @@ def main():
             vendor = ''
     vendor = (vendor or 'independent').replace('"', "'")
     text = text.replace('.vendor = "metalhead"', f'.vendor = "{vendor}"')
+    plugin_id = args.id or f'com.example.{lower}'
+    if not re.fullmatch(r'[a-z0-9][a-z0-9._-]*\.[a-z0-9._-]*[a-z0-9_-]', plugin_id) or len(plugin_id) > 63:
+        sys.exit('newunit: --id is a reverse domain name, lower case: com.example.' + lower)
+    text = text.replace('.id = "com.example.synth"', f'.id = "{plugin_id}"')
     if args.description:
         text = re.sub(r'\.description = "[^"]*"', f'.description = "{args.description}"', text)
     source.write_text(text)

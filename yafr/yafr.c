@@ -400,6 +400,7 @@ static int paramValueToText(uint32_t id, double value, char * text, uint32_t siz
 static const UnitPlugin plugin = {
     .size = sizeof(UnitPlugin),
     .name = "YAFR",
+    .id = "link.metalhead.yafr",
     .vendor = "metalhead",
     .version = "1.1",
     .description = "Plate-style reverb, mono in, stereo out",

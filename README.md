@@ -117,6 +117,12 @@ gets exactly two things from the host:
   commands (its faceplate through `metalhead.files`, doc/faceplates.md). The firmware calls it
   from the main loop after each change; a sampler, say, loads the changed kit there and hands
   it to `process()` with one pointer.
+- `id` (optional, appended to `UnitPlugin`): what the plugin is, as a CLAP plugin id, a reverse
+  domain name of yours (`com.example.sampler`; `tools/newunit.py --id`). A plugin without one keeps
+  its name to itself on a device; with ids, plugins of the same name load side by side and
+  `[units]` names one by its id where the name alone is ambiguous. metalhead.link reserves
+  `link.metalhead.` for the store, and an id belongs to the account that published it first.
+  The CLAP wrapper (`daw/`) uses it as the CLAP id (without one: `metalhead.unit.<name>`).
 - Streams (`streamFileOpen`, `streamStart`, `streamRead`, `streamStop`, `streamFileClose`;
   NULL on the BBB): a file played from its drive while `process()` plays it, read ahead by the
   firmware without FatFs. Keep the start of a sound in memory and start its stream at once: the

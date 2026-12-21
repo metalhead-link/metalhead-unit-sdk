@@ -92,6 +92,7 @@ EXPORT(mh_bundle_name) const char * mh_bundle_name(void) {
 }
 EXPORT(mh_name) const char * mh_name(uint32_t p) { return plugin(p) ? plugin(p)->name : 0; }
 EXPORT(mh_vendor) const char * mh_vendor(uint32_t p) { return plugin(p) ? plugin(p)->vendor : 0; }
+EXPORT(mh_id) const char * mh_id(uint32_t p) { return plugin(p) ? UNIT_PLUGIN_ID(plugin(p)) : 0; }
 EXPORT(mh_version) const char * mh_version(uint32_t p) { return plugin(p) ? plugin(p)->version : 0; }
 EXPORT(mh_description) const char * mh_description(uint32_t p) { return plugin(p) ? plugin(p)->description : 0; }
 EXPORT(mh_inputs) uint32_t mh_inputs(uint32_t p) { return plugin(p)->getNumInputs(); }

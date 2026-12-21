@@ -145,7 +145,7 @@ static const UnitHostApi hostApi = {
 
 typedef struct PluginType {
     const UnitPlugin * unit;
-    char id[sizeof(ID_PREFIX) + UNIT_NAME_LENGTH];
+    char id[UNIT_ID_LENGTH + sizeof(ID_PREFIX) + UNIT_NAME_LENGTH];
     const char * features[5];
     clap_plugin_descriptor_t descriptor;
     uint32_t inputs;
@@ -905,7 +905,13 @@ static const clap_plugin_factory_t pluginFactory = {
 
 static void describe(PluginType * type, const UnitPlugin * unit) {
     type->unit = unit;
-    snprintf(type->id, sizeof(type->id), ID_PREFIX "%s", unit->name);
+    // The unit's own id (unit_abi.h) is its CLAP id; a unit without one gets metalhead.unit.<name>
+    const char * id = UNIT_PLUGIN_ID(unit);
+    if (id) {
+        snprintf(type->id, sizeof(type->id), "%s", id);
+    } else {
+        snprintf(type->id, sizeof(type->id), ID_PREFIX "%s", unit->name);
+    }
     type->inputs = unit->getNumInputs();
     type->outputs = unit->getNumOutputs();
     if (type->inputs > MAX_CHANNELS) type->inputs = MAX_CHANNELS;

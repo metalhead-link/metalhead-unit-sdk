@@ -301,6 +301,20 @@ static void setAndCheck(const UnitPlugin * plugin, void * instance, const UnitPa
           "%s:%s set to %g, reports %g", plugin->name, info->name, value, reported);
 }
 
+// A plugin id (unit_abi.h): [a-z0-9] then [a-z0-9._-], with a dot, shorter than UNIT_ID_LENGTH
+static int validId(const char * id) {
+    size_t n = strlen(id);
+    if (n == 0 || n >= UNIT_ID_LENGTH || !strchr(id, '.') || !((id[0] >= 'a' && id[0] <= 'z') || (id[0] >= '0' && id[0] <= '9'))) {
+        return 0;
+    }
+    for (const char * c = id; *c; c++) {
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '.' || *c == '_' || *c == '-')) {
+            return 0;
+        }
+    }
+    return id[n - 1] != '.';
+}
+
 static void testPlugin(const UnitPlugin * plugin, uint32_t index) {
     if (!plugin) {
         CHECK(0, "getPlugin(%u) returned NULL", index);
@@ -308,6 +322,12 @@ static void testPlugin(const UnitPlugin * plugin, uint32_t index) {
     }
     CHECK(plugin->size >= UNIT_PLUGIN_MIN_SIZE, "plugin %u: size %u, ABI needs %zu", index, plugin->size, (size_t)UNIT_PLUGIN_MIN_SIZE);
     CHECK(plugin->name && validName(plugin->name, UNIT_NAME_LENGTH, ""), "plugin %u: invalid name", index);
+    const char * id = UNIT_PLUGIN_ID(plugin);
+    CHECK(!id || validId(id), "plugin %u: invalid id \"%s\" (a reverse domain name: com.example.%s)", index,
+          id ? id : "", plugin->name ? plugin->name : "plugin");
+    if (!id) {
+        printf("note: %s has no id (unit_abi.h): no other plugin by its name can be loaded next to it\n", plugin->name ? plugin->name : "?");
+    }
     if (!plugin->createInstance || !plugin->getNumInputs || !plugin->getNumOutputs || !plugin->getParamCount ||
             !plugin->getParamInfo || !plugin->getParamValue || !plugin->process) {
         CHECK(0, "%s: a required function is NULL", plugin->name);

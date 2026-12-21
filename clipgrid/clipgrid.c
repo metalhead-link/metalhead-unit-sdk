@@ -980,6 +980,7 @@ static int getParamValue(void * instance, uint32_t id, double * value) {
 static const UnitPlugin plugin = {
     .size = sizeof(UnitPlugin),
     .name = "ClipGrid",
+    .id = "link.metalhead.clipgrid",
     .vendor = "metalhead",
     .version = "1.1",
     .description = "Clip launcher on a Launchpad Mini MK3: 8 tracks x 7 clips",

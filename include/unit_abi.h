@@ -158,7 +158,7 @@ typedef struct UnitPlugin {
     // clap_plugin_descriptor. The strings, getNumInputs(), getNumOutputs() and getParamCount()
     // are read once, when the unit loads, as is this whole structure: changing them later
     // changes nothing.
-    const char * name;          // the type name used in [units]: [A-Za-z0-9_]{1,31}
+    const char * name;          // the type name used in [units]: [A-Za-z0-9_]{1,31}; see id below
     const char * vendor;        // may be NULL
     const char * version;       // may be NULL, e.g. "1.2.0"
     const char * description;   // may be NULL; one line
@@ -208,6 +208,16 @@ typedef struct UnitPlugin {
     // firmware's docs/storage.md).
     void (*filesChanged)(const char * path);
 
+    // What the plugin is, as a CLAP plugin id: a reverse domain name of yours, lower case,
+    // "com.example.sampler" ([a-z0-9] then [a-z0-9._-], with a dot, at most 63 characters).
+    // Optional (NULL, or absent from units built before it), but without one the plugin keeps
+    // its name to itself: a device loads no other plugin by that name. With ids, plugins of
+    // the same name can be loaded side by side; [units] then takes the id where the name is
+    // ambiguous ("smp com.example.sampler"), and the name alone wherever it is not, as before.
+    // metalhead.link reserves "link.metalhead." for the store's units, and an id belongs to the
+    // account that first published it. The SDK's CLAP wrapper (daw/) uses it as the CLAP id.
+    const char * id;
+
     // Functions appended later go here; the firmware checks size before calling them.
 } UnitPlugin;
 
@@ -216,6 +226,9 @@ typedef struct UnitPlugin {
 // True if the plugin struct (its size: what the unit was built with) has `field`.
 #define UNIT_PLUGIN_HAS(plugin, field) \
     ((plugin)->size >= offsetof(UnitPlugin, field) + sizeof(((UnitPlugin *)0)->field))
+// The plugin's id, or NULL (none, or a unit built before it)
+#define UNIT_PLUGIN_ID(plugin)  (UNIT_PLUGIN_HAS(plugin, id) ? (plugin)->id : (const char *)0)
+#define UNIT_ID_LENGTH          64      // including the terminating NUL
 
 // --- Services the firmware offers to units ----------------------------------------------
 
