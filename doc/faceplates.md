@@ -108,8 +108,8 @@ checks again (the firmware's samplefiles.h). After each change the firmware call
 the device waits meanwhile. Writing needs the USB console, the hotspot, or through
 metalhead.link a device that allows the full remote console; listing works everywhere.
 Faceplates can read files the browser gives them (`<input type="file">`, `webkitdirectory`,
-drag and drop) and decode audio with an `OfflineAudioContext`: `sampler/faceplates/Sampler.html`
-turns folders of AIFF, MP3 or WAV into 48 kHz 16-bit WAV kits that way.
+drag and drop) and decode audio with an `OfflineAudioContext`: a sampler's faceplate can turn
+folders of AIFF, MP3 or WAV into 48 kHz 16-bit WAV kits that way.
 
 - **Values** are plain, in each parameter's own unit, as in `UnitParamInfo` (a frequency in Hz,
   a time in ms). The text of a value is the unit's own (`paramValueToText`): show it when you can.
