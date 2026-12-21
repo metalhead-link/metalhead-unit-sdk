@@ -12,7 +12,9 @@
  * -r maps the unit's file access (/samples/drums/...) to a folder on the Mac, USB sticks'
  * ("1:/samples/...") to its usb1/ and so on; without it the unit sees no files. Streams
  * (unit_abi.h) read the files as they are asked for; -u makes them slow, as a busy drive: no
- * data for the first 20 reads, then now and then half. -v prints every parameter. -w renders a few seconds of each plugin at its
+ * data for the first 20 reads, then now and then half. Files opened and read in the background
+ * (fileOpenStart, fileReadStart) are done one a process() call, in order (with -u one every
+ * third), so a unit sees UNIT_FILE_PENDING first. -v prints every parameter. -w renders a few seconds of each plugin at its
  * defaults, playing notes into midiIn and a plucked sawtooth into its inputs, to
  * <folder>/<plugin>.wav (outputs 1 and 2). -l sets how long (default 4 s, at most 16); -s sets a
  * parameter for the render (plain value; repeat it for more): the store's sound samples play
@@ -139,7 +141,7 @@ static int32_t hostReadDirectory(const char * path, uint32_t index, UnitDirector
 
 #define STREAM_FILES 256
 #define STREAMS 16
-static struct { int used; char local[1024]; uint32_t size; } streamFiles[STREAM_FILES];
+static struct { int used, opening; char local[1024]; uint32_t size, order; volatile int32_t * status; } streamFiles[STREAM_FILES];
 static struct { int used; int file; uint32_t offset; uint32_t reads; } streamSlots[STREAMS];
 static int slowStreams;
 static uint32_t streamUnderruns;
@@ -153,6 +155,7 @@ static int32_t hostStreamFileOpen(const char * path) {
     for (int i = 0; i < STREAM_FILES; i++) {
         if (!streamFiles[i].used) {
             streamFiles[i].used = 1;
+            streamFiles[i].opening = 0;
             strcpy(streamFiles[i].local, local);
             streamFiles[i].size = (uint32_t)st.st_size;
             return i;
@@ -161,13 +164,114 @@ static int32_t hostStreamFileOpen(const char * path) {
     return -1;
 }
 
+// --- Files in the background (fileOpenStart, fileReadStart): asked for in one line, done one
+// a process() call (with -u one every third), the status written after the data
+
+#define FILE_READS 64
+static struct { int used; int32_t file; uint32_t offset, bytes; void * buffer; volatile int32_t * status; uint32_t order; }
+    fileReads[FILE_READS];
+static uint32_t fileOrder, fileSteps;
+
+static int32_t hostFileOpenStart(const char * path, volatile int32_t * status) {
+    char local[1024];
+    if (!localPath(path, local, sizeof(local))) {
+        return UNIT_FILE_INVALID;
+    }
+    for (int i = 0; i < STREAM_FILES; i++) {
+        if (!streamFiles[i].used) {
+            streamFiles[i].used = 1;
+            streamFiles[i].opening = 1;
+            streamFiles[i].order = fileOrder++;
+            streamFiles[i].status = status;
+            strcpy(streamFiles[i].local, local);
+            *status = UNIT_FILE_PENDING;
+            return i;
+        }
+    }
+    return UNIT_FILE_BUSY;
+}
+
+static int32_t hostFileReadStart(int32_t file, uint32_t offset, void * buffer, uint32_t bytes, volatile int32_t * status) {
+    if (file < 0 || file >= STREAM_FILES || !streamFiles[file].used || !buffer || !status) {
+        return UNIT_FILE_INVALID;
+    }
+    for (int i = 0; i < FILE_READS; i++) {
+        if (!fileReads[i].used) {
+            fileReads[i].used = 1;
+            fileReads[i].file = file;
+            fileReads[i].offset = offset;
+            fileReads[i].bytes = bytes;
+            fileReads[i].buffer = buffer;
+            fileReads[i].status = status;
+            fileReads[i].order = fileOrder++;
+            *status = UNIT_FILE_PENDING;
+            return 0;
+        }
+    }
+    return UNIT_FILE_BUSY;
+}
+
+// After a process() call: the request asked for first, done
+static void hostFilesStep(void) {
+    if (slowStreams && fileSteps++ % 3) {
+        return;
+    }
+    int open = -1, read = -1;
+    for (int i = 0; i < STREAM_FILES; i++) {
+        if (streamFiles[i].used && streamFiles[i].opening && (open < 0 || streamFiles[i].order < streamFiles[open].order)) {
+            open = i;
+        }
+    }
+    for (int i = 0; i < FILE_READS; i++) {
+        if (fileReads[i].used && (read < 0 || fileReads[i].order < fileReads[read].order)) {
+            read = i;
+        }
+    }
+    if (open >= 0 && (read < 0 || streamFiles[open].order < fileReads[read].order)) {
+        struct stat st;
+        streamFiles[open].opening = 0;
+        if (stat(streamFiles[open].local, &st) != 0 || S_ISDIR(st.st_mode)) {
+            streamFiles[open].used = 0;
+            *streamFiles[open].status = UNIT_FILE_NOT_FOUND;
+        } else {
+            streamFiles[open].size = (uint32_t)st.st_size;
+            *streamFiles[open].status = (int32_t)st.st_size;
+        }
+        return;
+    }
+    if (read < 0) {
+        return;
+    }
+    fileReads[read].used = 0;
+    int32_t file = fileReads[read].file;
+    if (!streamFiles[file].used) {
+        *fileReads[read].status = UNIT_FILE_NOT_FOUND;      // its open failed
+        return;
+    }
+    FILE * f = fopen(streamFiles[file].local, "rb");
+    size_t n = f && fseek(f, fileReads[read].offset, SEEK_SET) == 0 ? fread(fileReads[read].buffer, 1, fileReads[read].bytes, f) : 0;
+    if (f) {
+        fclose(f);
+    }
+    *fileReads[read].status = f ? (int32_t)n : UNIT_FILE_IO_ERROR;
+}
+
 static void hostStreamFileClose(int32_t file) {
     if (file >= 0 && file < STREAM_FILES) {
         streamFiles[file].used = 0;
+        for (int i = 0; i < FILE_READS; i++) {
+            if (fileReads[i].used && fileReads[i].file == file) {
+                fileReads[i].used = 0;
+                *fileReads[i].status = UNIT_FILE_CLOSED;
+            }
+        }
     }
 }
 
 static int32_t hostStreamStart(int32_t file, uint32_t offset) {
+    if (file >= 0 && file < STREAM_FILES && streamFiles[file].used && streamFiles[file].opening) {
+        return UNIT_FILE_PENDING;
+    }
     if (file < 0 || file >= STREAM_FILES || !streamFiles[file].used || offset > streamFiles[file].size) {
         return -1;
     }
@@ -228,6 +332,8 @@ static const UnitHostApi hostApi = {
     .streamStart = hostStreamStart,
     .streamRead = hostStreamRead,
     .streamStop = hostStreamStop,
+    .fileOpenStart = hostFileOpenStart,
+    .fileReadStart = hostFileReadStart,
 };
 
 static void play(void) {}
@@ -278,6 +384,7 @@ static void runBlocks(const UnitPlugin * plugin, void * instance, const UnitPara
             },
         };
         plugin->process(instance, &host, inputs, in, outputs, out, FRAMES, b == 0 ? events : 0, b == 0 ? eventCount : 0);
+        hostFilesStep();
         ppq += FRAMES / 24000.0;    // 120 BPM
         for (uint32_t c = 0; c < outputs && c < MAX_CHANNELS; c++) {
             for (int i = 0; i < FRAMES; i++) {
@@ -578,6 +685,7 @@ static void renderPlugin(const UnitPlugin * plugin) {
             .midiIn = midi, .midiInCount = midiCount,
         };
         plugin->process(instance, &host, inputs, in, outputs, out, frames, pos == 0 ? events : 0, pos == 0 ? eventCount : 0);
+        hostFilesStep();
         for (int i = 0; i < frames; i++) {
             left[pos + i] = outputs > 0 ? outBuffers[0][i] : 0;
             right[pos + i] = outputs > 1 ? outBuffers[1][i] : left[pos + i];

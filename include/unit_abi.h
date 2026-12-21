@@ -295,12 +295,46 @@ typedef struct UnitHostApi {
     // From process(): done with it (also after -1)
     void (*streamStop)(int32_t stream);
 
+    // --- Files in the background: opened and read without waiting, from process() as well as
+    // the main loop. NULL where the firmware can't (the BeagleBone Black, firmware from before
+    // 2026-12-22): check UNIT_HOST_HAS and the pointers. A call only asks: the firmware's main
+    // loop does the work later, in the order it was asked (opens and reads of every unit in
+    // one line), between the other users of the drive, never holding the main loop up, and
+    // writes how it went into a word of the unit's own memory (`status`, 4 bytes, aligned),
+    // after the data. Until then that word is UNIT_FILE_PENDING; read it in a later block.
+    //
+    // fileOpenStart: a file, "/samples/..." on the SD card or "1:/samples/..." on a stick,
+    // with its id at once (an id as streamFileOpen's: for reads and streams, closed with
+    // streamFileClose), or < 0 (a path units may not open: UNIT_FILE_INVALID; too many files
+    // open: UNIT_FILE_BUSY). *status: the file's size once it is open, or UNIT_FILE_NOT_FOUND
+    // (no such file, or too fragmented to stream). streamStart on it before that returns
+    // UNIT_FILE_PENDING.
+    int32_t (*fileOpenStart)(const char * path, volatile int32_t * status);
+    // fileReadStart: `bytes` of the file from byte `offset` into `buffer` (unit memory). Asked
+    // right after fileOpenStart, it reads once the file is open. Returns 0, or < 0: the queue
+    // (64 reads, for all units) is full (UNIT_FILE_BUSY: ask again in a later block), or a
+    // file or buffer that isn't (UNIT_FILE_INVALID). *status: the bytes read (fewer at the
+    // file's end), or UNIT_FILE_NOT_FOUND (its open failed), UNIT_FILE_IO_ERROR, or
+    // UNIT_FILE_CLOSED (streamFileClose, or its stick went away). The buffer is the
+    // firmware's until then; streamFileClose gives it back at once: when it returns, the file's
+    // reads have their status and none writes any more.
+    int32_t (*fileReadStart)(int32_t file, uint32_t offset, void * buffer, uint32_t bytes,
+                             volatile int32_t * status);
+
     // Services appended later go here: check UNIT_HOST_HAS(api, field) before use.
 } UnitHostApi;
 
 // True if the firmware's UnitHostApi includes `field`.
 #define UNIT_HOST_HAS(api, field) \
     ((api)->size >= offsetof(UnitHostApi, field) + sizeof(((UnitHostApi *)0)->field))
+
+// fileOpenStart's and fileReadStart's statuses and errors (a size or a count of bytes is >= 0)
+#define UNIT_FILE_PENDING       (-1000)     // not done yet (also streamStart on a file being opened)
+#define UNIT_FILE_NOT_FOUND     (-1001)     // no such file, or too fragmented to stream
+#define UNIT_FILE_IO_ERROR      (-1002)     // the drive failed
+#define UNIT_FILE_CLOSED        (-1003)     // streamFileClose, or the stick went away
+#define UNIT_FILE_BUSY          (-1004)     // too many files open, or reads asked: again later
+#define UNIT_FILE_INVALID       (-1005)     // a path units may not open, a stale file, a buffer not the unit's
 
 // True if the UnitProcessHost the firmware passes to process() includes `field`.
 #define UNIT_PROCESS_HOST_HAS(api, field) \

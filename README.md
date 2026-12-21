@@ -128,6 +128,12 @@ gets exactly two things from the host:
   firmware without FatFs. Keep the start of a sound in memory and start its stream at once: the
   stream has until the head runs out. `tools/unittest.c` reads streams straight from the `-r`
   folder (`-u`: slowly, as a busy drive).
+- Files in the background (`fileOpenStart`, `fileReadStart`; NULL on the BBB): open a file and
+  read parts of it without waiting, from `process()` too. The call only asks; the firmware's main
+  loop does it, in the order asked, and writes the outcome (a size, a byte count or a
+  `UNIT_FILE_*` error) into a status word in the unit's memory, `UNIT_FILE_PENDING` until then.
+  A file opened this way is a stream file as well. `streamFileClose` ends its reads at once.
+  `tools/unittest.c` does one request per `process()` call.
 - `UnitProcessHost`, passed to every `process()` call: transport (`play`/`stop`/`requestTempo`),
   `sendMIDIEvent`, the `UnitTimeInfo` for the block, and `midiIn`/`midiInCount`: the MIDI that
   `[midiroutes]` sends to the unit (`.Launchpad_Mini_MK3 grid`). Fields appended later are
