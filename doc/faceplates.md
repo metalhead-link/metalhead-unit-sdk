@@ -34,7 +34,7 @@ store's, when configui is served by metalhead.link.
 
 ## Where it runs
 
-configui (`host/configui/unit-ui.js` in metalhead-firmware) loads `unit-frame.html` into an
+configui (`configui/unit-ui.js` in metalhead-connect) loads `unit-frame.html` into an
 `<iframe sandbox="allow-scripts">` and sends it the faceplate's HTML. That page puts the HTML into
 itself, runs its scripts, and gives them `window.metalhead`. So a faceplate:
 

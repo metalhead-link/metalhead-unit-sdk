@@ -9,7 +9,7 @@ so an ABI change is made here and the submodule moved forward in `metalhead-firm
 # Loadable units
 
 A **unit** is a file of audio/MIDI plugins built separately from the firmware, on the laptop,
-and loaded by the running device. Upload one with the web UI (`host/configui`, *Units* tab); it
+and loaded by the running device. Upload one with the web UI (configui, *Units* tab); it
 is stored as `/units/<Name>.unt` on the SD card next to `config.txt` and loaded at every boot,
 before `config.txt` is read. After that its plugins are used like the built-in ones:
 
