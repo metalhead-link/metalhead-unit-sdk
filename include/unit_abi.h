@@ -251,8 +251,8 @@ typedef struct UnitHostApi {
     void (*log)(const char * format, ...);
 
     // Memory for the rest of the unit's life (never freed), 8-byte aligned and not zeroed.
-    // Returns NULL when the unit heap (shared by all units: 256 MB on the Raspberry Pi 4 and 5,
-    // 192 MB on the BeagleBone Black, 64 MB in firmware before 2026-11-13) is exhausted.
+    // Returns NULL when the unit heap (shared by all units: 800 MB on the Raspberry Pi 4 and 5,
+    // 432 MB on the BeagleBone Black; 256 and 192 MB in firmware before 2027) is exhausted.
     void * (*allocate)(size_t size);
 
     // Files on the SD card, by absolute path ("/samples/drums/kick.wav"). Only call these
@@ -320,6 +320,12 @@ typedef struct UnitHostApi {
     // reads have their status and none writes any more.
     int32_t (*fileReadStart)(int32_t file, uint32_t offset, void * buffer, uint32_t bytes,
                              volatile int32_t * status);
+
+    // How many bytes allocate() still has, for all units together, for a unit that can do with
+    // more or less (samples kept in memory, a looper): take a part, others load after you.
+    // Absent from firmware before 2027 (check UNIT_HOST_HAS and the pointer), which has 256 MB
+    // in all on the Raspberry Pi.
+    size_t (*memoryLeft)(void);
 
     // Services appended later go here: check UNIT_HOST_HAS(api, field) before use.
 } UnitHostApi;
